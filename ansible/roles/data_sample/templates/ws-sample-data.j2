@@ -9,24 +9,38 @@ set -euo pipefail
 project="${WS_WORKSPACE:-$HOME/workspace}/{{ data_sample_name }}"
 [ -d "$project" ] || project="{{ data_sample_src }}"
 run_dir="$HOME/.local/state/ws-sample-data"
+umask 077
 mkdir -p "$run_dir"
+chmod 700 "$run_dir"
 
 export PATH="{{ data_sample_venv }}/bin:$PATH"
 export WS_PG_DATABASES="analytics,dagster"
 export DATABASE_URL="${DATABASE_URL:-$(ws-postgres url analytics)}"
 export DAGSTER_HOME="${DAGSTER_HOME:-$HOME/.dagster}"
-export DAGSTER_PG_HOST=localhost DAGSTER_PG_DB=dagster
-export DAGSTER_PG_USERNAME="$(id -un)" DAGSTER_PG_PASSWORD="${WS_PG_PASSWORD:-dev}"
+dagster_url=$(ws-postgres url dagster)
+export DAGSTER_POSTGRES_URL="${dagster_url/postgresql+psycopg:/postgresql:}"
 
 prepare() {
   ws-postgres start
   mkdir -p "$DAGSTER_HOME"
-  [ -f "$DAGSTER_HOME/dagster.yaml" ] || cp "$project/dagster.yaml" "$DAGSTER_HOME/dagster.yaml"
+  # Upgrade the exact stock configuration in persisted homes. Preserve user edits.
+  config="$DAGSTER_HOME/dagster.yaml"
+  source_config="$project/dagster.yaml"
+  legacy_hash=dc7f702bd0aa3d02387e1dae6244fad3720f4b390f95378f06a04906d27f41e3
+  if [ -f "$config" ]; then
+    source_config="$config"
+  fi
+  if [[ "$(sha256sum "$source_config")" == "$legacy_hash "* ]]; then
+    source_config="{{ data_sample_src }}/dagster.yaml"
+  fi
+  if [ "$source_config" != "$config" ]; then
+    cp "$source_config" "$config"
+  fi
   cd "$project"
 }
 
 stop_all() {
-  for name in streamlit dagster; do
+  for name in proxy streamlit dagster; do
     if [ -f "$run_dir/$name.pid" ]; then
       kill "$(cat "$run_dir/$name.pid")" 2>/dev/null || true
       rm -f "$run_dir/$name.pid"
@@ -36,14 +50,31 @@ stop_all() {
 
 case "${1:-}" in
 start)
+  if [ -z "${PASSWORD:-}" ]; then
+    [ -t 0 ] || { echo "Set PASSWORD for unattended startup" >&2; exit 1; }
+    IFS= read -rsp 'Workspace password: ' PASSWORD || exit 1
+    printf '\n' >&2
+  fi
+  if [[ -z "$PASSWORD" || "$PASSWORD" == *$'\n'* || "$PASSWORD" == *$'\r'* ]]; then
+    echo "Enter a nonempty, single-line password" >&2
+    exit 1
+  fi
+  hash=$(printf '%s\n' "$PASSWORD" | openssl passwd -6 -stdin)
+  unset PASSWORD
+  printf 'user:%s\n' "$hash" > "$run_dir/workspace.htpasswd"
+  unset hash
+  cp /etc/ws-data-nginx.conf "$run_dir/nginx.conf"
   prepare
-  dagster dev -m pipeline.definitions -h 0.0.0.0 -p {{ data_sample_dagster_port }} \
+  dagster dev -m pipeline.definitions -h 127.0.0.1 -p {{ data_sample_dagster_port | int + 10000 }} \
     > "$run_dir/dagster.log" 2>&1 &
   echo $! > "$run_dir/dagster.pid"
-  streamlit run app/streamlit_app.py --server.address 0.0.0.0 \
-    --server.port {{ data_sample_streamlit_port }} --server.headless true \
+  streamlit run app/streamlit_app.py --server.address 127.0.0.1 \
+    --server.port {{ data_sample_streamlit_port | int + 10000 }} --server.headless true \
     --browser.gatherUsageStats false > "$run_dir/streamlit.log" 2>&1 &
   echo $! > "$run_dir/streamlit.pid"
+  nginx -p "$run_dir/" -c nginx.conf -e stderr -g 'daemon off;' > "$run_dir/proxy.log" 2>&1 &
+  echo $! > "$run_dir/proxy.pid"
+  echo "Dashboard login: user"
   echo "Dagster   http://localhost:{{ data_sample_dagster_port }}  (log: $run_dir/dagster.log)"
   echo "Streamlit http://localhost:{{ data_sample_streamlit_port }}  (log: $run_dir/streamlit.log)"
   if [ "${2:-}" = "--foreground" ]; then

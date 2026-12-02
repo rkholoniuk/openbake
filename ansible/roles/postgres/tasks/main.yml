@@ -1,4 +1,10 @@
 ---
+- name: Require an image build before changing postgres configuration
+  ansible.builtin.assert:
+    that: ws_target | default('host') == 'image'
+    fail_msg: "The postgres role currently supports only image builds"
+    quiet: true
+
 - name: Install PostgreSQL
   ansible.builtin.apt:
     name: "{{ postgres_packages }}"
@@ -33,6 +39,14 @@
     - /etc/ssl/private/ssl-cert-snakeoil.key
     - /etc/ssl/certs/ssl-cert-snakeoil.pem
   when: ws_target == 'image'
+
+- name: Require OS peer identity for workspace databases
+  ansible.builtin.copy:
+    dest: /etc/ws-pg-hba.conf
+    mode: "0644"
+    content: |
+      local all all peer
+      local replication all peer
 
 - name: Install ws-postgres
   ansible.builtin.copy:

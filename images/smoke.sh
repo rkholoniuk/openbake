@@ -14,7 +14,7 @@ images=("$@")
 failures=0
 check() {  # check <profile> <description> <command>
   local ref="${prefix}ws-$1:$tag" what="$2" cmd="$3"
-  if out=$(docker run --rm "$ref" bash -o pipefail -lc "$cmd" 2>&1); then
+  if out=$(docker run --rm -i "$ref" bash -o pipefail -lc "$cmd" < "${4:-/dev/null}" 2>&1); then
     printf '  ok    %-28s %s\n' "$what" "$(echo "$out" | tail -1)"
   else
     printf '  FAIL  %-28s\n%s\n' "$what" "$(echo "$out" | sed 's/^/        /' | tail -15)"
@@ -37,12 +37,13 @@ for image in "${images[@]}"; do
     devbox)
       check devbox "node"                'node --version'
       check devbox "neovim"              'nvim --version | head -1'
-      check devbox "lazyvim plugins"     'ls ~/.local/share/nvim/lazy | wc -l'
-      check devbox "lazyvim headless"    'nvim --headless "+qa" && echo started'
+      check devbox "editor bootstrap"    'test ! -e /etc/skel/.config/nvim/init.lua && test ! -e ~/.config/nvim/init.lua'
+      check devbox "neovim headless"     'nvim --headless "+qa" && echo started'
       check devbox "code-server"         'code-server --version 2>/dev/null | grep -E "^[0-9]" | head -1'
       ;;
     data)
-      check data "postgres + pipeline"   'ws-sample-data materialize >/tmp/m.log 2>&1 || { tail -20 /tmp/m.log; exit 1; }; psql -h /tmp -d analytics -tAc "select count(*) from daily_revenue"'
+      check data "workspace authentication" 'bash -s' tests/data-auth.sh
+      check data "postgres + pipeline"   'ws-sample-data materialize >/tmp/m.log 2>&1 || { tail -20 /tmp/m.log; exit 1; }; psql -h "$HOME/.local/state/ws-postgres/socket" -d analytics -tAc "select count(*) from daily_revenue"'
       check data "sample tests"          'cd ~/workspace/streamlit-dagster && uv run --frozen --group dev --no-progress pytest -q 2>&1 | tail -1'
       check data "streamlit imports"     '/opt/venvs/streamlit-dagster/bin/python -c "import streamlit, dagster; print(streamlit.__version__, dagster.__version__)"'
       ;;

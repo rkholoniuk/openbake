@@ -32,13 +32,22 @@ trap 'rm -f "$vars_file"' EXIT
 "$here/venv/bin/python" - "$vars_file" <<'EOF'
 import json, os, sys
 out = {}
+custom = os.environ.get("WSV_CUSTOM_VARS", "")
 for key, value in os.environ.items():
-    if not key.startswith("WSV_") or value == "":
+    if not key.startswith("WSV_") or value == "" or key == "WSV_CUSTOM_VARS":
         continue
     try:
         out[key[4:].lower()] = json.loads(value)
     except ValueError:
         out[key[4:].lower()] = value
+if custom:
+    try:
+        extra = json.loads(custom)
+    except ValueError:
+        sys.exit("custom VARS must be a JSON object")
+    if not isinstance(extra, dict):
+        sys.exit("custom VARS must be a JSON object")
+    out.update(extra)
 with open(sys.argv[1], "w") as fh:
     json.dump(out, fh)
 EOF
@@ -56,4 +65,4 @@ if [ "$roles" = "-" ]; then
 else
   set -- -e "ws_roles=$roles" -e "@$vars_file" "$@"
 fi
-exec "$here/venv/bin/ansible-playbook" "$here/apply.yml" "$@"
+"$here/venv/bin/ansible-playbook" "$here/apply.yml" "$@"

@@ -1,0 +1,34 @@
+worker_processes 1;
+pid nginx.pid;
+error_log stderr warn;
+events { worker_connections 128; }
+
+http {
+    access_log off;
+    client_body_temp_path client-body;
+    proxy_temp_path proxy;
+    fastcgi_temp_path fastcgi;
+    uwsgi_temp_path uwsgi;
+    scgi_temp_path scgi;
+
+    map $http_upgrade $connection_upgrade {
+        default upgrade;
+        '' close;
+    }
+    auth_basic "OpenBake workspace";
+    auth_basic_user_file workspace.htpasswd;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_set_header Authorization "";
+    proxy_read_timeout 3600s;
+{% for port in [data_sample_dagster_port, data_sample_streamlit_port] %}
+    server {
+        listen {{ port }};
+        location / {
+            proxy_pass http://127.0.0.1:{{ port | int + 10000 }};
+        }
+    }
+{% endfor %}
+}
