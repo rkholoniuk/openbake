@@ -14,7 +14,7 @@ tests/                   end-to-end test against SQLite
 ## Run it in the workspace
 
 ```sh
-ws-sample-data start        # Postgres, Dagster on :3000, Streamlit on :8501
+ws-sample-data start        # enter a password for user on :3000 and :8501
 ws-sample-data materialize  # or click "Run pipeline now" / "Materialize all"
 ws-sample-data stop
 ```

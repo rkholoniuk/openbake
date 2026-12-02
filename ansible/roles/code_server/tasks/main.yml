@@ -100,13 +100,16 @@
     dest: /usr/local/bin/ws-code-server
     mode: "0755"
     content: |
-      #!/bin/sh
+      #!/bin/bash
       # Start code-server on the workspace folder (port {{ code_server_port }}).
       set -eu
       {% if code_server_auth == 'password' %}
       if [ -z "${PASSWORD:-}" ]; then
-        echo "ws-code-server: set PASSWORD (auth: password)" >&2
-        exit 1
+        [ -t 0 ] || { echo "Set PASSWORD for unattended startup" >&2; exit 1; }
+        IFS= read -rsp 'Workspace password: ' PASSWORD || exit 1
+        printf '\n' >&2
+        [ -n "$PASSWORD" ] || exit 1
+        export PASSWORD
       fi
       {% endif %}
       exec code-server --config /etc/code-server/config.yaml "${WS_WORKSPACE:-$HOME/workspace}"

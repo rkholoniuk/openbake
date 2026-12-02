@@ -1,5 +1,5 @@
 ---
-- name: Install Neovim/LazyVim dependencies
+- name: Install Neovim dependencies
   ansible.builtin.apt:
     name: "{{ neovim_packages }}"
     state: present
@@ -56,60 +56,6 @@
     dest: /usr/local/bin/nvim
     state: link
 
-# The starter's .git is removed after cloning (the config becomes the user's),
-# so "already set up" is detected from init.lua, not from the git checkout.
-- name: Find an existing LazyVim config
-  ansible.builtin.stat:
-    path: "{{ ws_home }}/.config/nvim/init.lua"
-  register: neovim_lazyvim_config
-
-- name: Set up LazyVim
-  when: neovim_lazyvim | bool and not neovim_lazyvim_config.stat.exists
-  become: true
-  become_user: "{{ ws_user }}"
-  block:
-    - name: Clone the LazyVim starter
-      ansible.builtin.git:
-        repo: "{{ neovim_lazyvim_repo }}"
-        version: "{{ neovim_lazyvim_ref }}"
-        dest: "{{ ws_home }}/.config/nvim"
-        depth: 1
-        force: true
-
-    # The config becomes the user's own (LazyVim's recommended setup).
-    - name: Detach the config from the starter repo
-      ansible.builtin.file:
-        path: "{{ ws_home }}/.config/nvim/.git"
-        state: absent
-
-    - name: Install plugins headless
-      ansible.builtin.command: nvim --headless "+Lazy! sync" +qa
-      environment:
-        HOME: "{{ ws_home }}"
-      register: neovim_lazy_sync
-      changed_when: neovim_lazy_sync.rc == 0    # runs only on first setup
-      when: neovim_lazyvim_sync | bool
-
-# Home volumes start empty: ws-init seeds them from /etc/skel.
-- name: Find the editor setup in /etc/skel
-  ansible.builtin.stat:
-    path: /etc/skel/.config/nvim/init.lua
-  register: neovim_skel
-
-- name: Copy the editor setup into /etc/skel
-  ansible.builtin.shell: |
-    set -eu
-    test -f .config/nvim/init.lua
-    for d in .config/nvim .local/share/nvim .local/state/nvim; do
-      if [ -e "$d" ]; then cp -a --parents "$d" /etc/skel/; fi
-    done
-  args:
-    chdir: "{{ ws_home }}"
-    executable: /bin/bash
-  register: neovim_skel_copy
-  when: neovim_lazyvim | bool and (neovim_lazy_sync is changed or not neovim_skel.stat.exists)
-  changed_when: neovim_skel_copy.rc == 0    # runs only after a fresh setup
-
 - name: Read installed Neovim version
   ansible.builtin.command: /usr/local/bin/nvim --version
   register: neovim_version_out
@@ -123,4 +69,4 @@
     mode: "0644"
     content: >
       {{ {'role': 'neovim', 'nvim': (neovim_version_out.stdout_lines[0].split() | last) if neovim_version_out.rc == 0 else 'none',
-          'lazyvim': neovim_lazyvim | bool} | to_json }}
+          'lazyvim': false} | to_json }}

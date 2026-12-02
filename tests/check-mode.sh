@@ -7,6 +7,16 @@ profile="$1"
 log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 
+if [ "$profile" = minimal ]; then
+  for role in base postgres; do
+    if /opt/ansible/apply.sh "$role" -e ws_target=host --check >"$log" 2>&1; then
+      echo "Image-only role $role accepted a host target" >&2
+      exit 1
+    fi
+    grep -F "The $role role currently supports only image builds" "$log" >/dev/null
+  done
+fi
+
 set +e
 /opt/ansible/apply.sh - -e ws_target=image -e "ws_profile=$profile" --check --diff >"$log" 2>&1
 rc=$?

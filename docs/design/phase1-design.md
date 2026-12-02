@@ -19,6 +19,16 @@ container**, so nothing else has to be installed (section 6.8). Phase 1 has no c
 server, no UI and no custom Terraform provider. It grows out of an earlier spike
 which proved per-role image layers.
 
+### Current image launcher behavior
+
+The interim Docker launchers prompt for a password or accept `PASSWORD` from the process
+environment. The data image runs an unprivileged nginx basic-auth proxy on ports 3000 and
+8501 and binds both application backends to container loopback. Its per-user PostgreSQL
+cluster uses a private Unix socket and peer authentication, including for existing data
+volumes. Builds ship plain Neovim until the locked plugin layout in section 6 is available.
+Custom roles run without a GitHub token. The base and PostgreSQL roles currently require
+an image target even when invoked directly.
+
 ## 2. Glossary
 
 | Term | Meaning |

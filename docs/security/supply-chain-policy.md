@@ -23,12 +23,11 @@ SBOMs, this policy and a vulnerability process, which is why we keep them.
 | Source | Used for | Pinned by |
 |---|---|---|
 | Docker Hub `ubuntu:24.04` | base image | multi-arch index digest in `images/Dockerfile` |
-| Ubuntu archive (signed) | apt packages | archive signatures; `apt-get upgrade` on every from-scratch build |
+| Ubuntu archive (signed) | apt packages, including nginx and OpenSSL for dashboard authentication | archive signatures; `apt-get upgrade` on every from-scratch build |
 | GitHub releases | mise, Neovim, code-server, yq, gh, Trivy, OSV-Scanner, actionlint | version + sha256 per architecture, checked against the release's checksum file or GitHub's asset digest; a version without a pinned checksum fails (**build**) |
 | npmjs.org | Codex and Claude Code CLIs and their dependencies | `ansible/roles/agents/files/package-lock.json` (registry, integrity and install scripts checked by `scripts/check-npm-lock.py`, **CI**), `npm ci --ignore-scripts` |
 | PyPI | ansible-core, lint tools, uv; data sample deps | version + sha256 (`--require-hashes --only-binary :all:`); `uv.lock` (`uv sync --frozen --no-build`) |
 | mise (python-build-standalone, nodejs.org) | Python and Node | major/minor versions in role defaults, resolved at build time; `mise.lock` *(M3)* (gap, section 10) |
-| GitHub (git) | LazyVim starter; its plugins | starter: commit SHA; plugins: not yet pinned, `lazy-lock.json` *(M4)* (gap, section 10) |
 | Open VSX | code-server extensions | none installed until pinned *(M3)* |
 | GitHub Actions | CI | full commit SHA, version in a comment (`make lint` rejects anything else) |
 
@@ -114,7 +113,6 @@ This policy is reviewed every quarter and whenever a gate or source changes.
 
 | Gap | Risk | Plan |
 |---|---|---|
-| LazyVim plugins (about 30) are installed at their current upstream commits by `Lazy! sync`, and lazy.nvim itself from its `stable` branch | a compromised plugin release runs its build hook at image build time | committed `lazy-lock.json`, restore only (M4); the build step gets no GitHub token |
 | Python and Node versions are major/minor (`3.12`, `24`), resolved by mise at build time | a different patch release on each fresh build | `mise.lock` (M3) |
 | npm itself comes with Node; the Dockerfile frontend is BuildKit's built-in one | not pinned separately | covered by the Node and BuildKit pins (M3) |
 | OSV image scans see OS and language packages, not git-cloned plugins, native binaries or the custom image | malware in those isn't detected by OSV | pins above; ClamAV scan *(v0.2)* |

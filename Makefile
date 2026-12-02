@@ -11,7 +11,7 @@
 #   make refresh [PROFILE=devbox]    rebuild from scratch (pinned base + today's security updates),
 #                                    then smoke, check and scan. A plain `make image` reuses cached layers.
 #   make custom FROM=agent ROLES=hello_custom [VARS='{"hello_custom_packages":["htop"]}']
-#   make run-devbox                  code-server on http://127.0.0.1:13337 (PASSWORD=...)
+#   make run-devbox                  code-server on http://127.0.0.1:13337 (prompts for a password)
 #   make run-data | run-agent        temporary until `make up` (M6)
 #
 # Images are ws-<profile>:$(WS_TAG). Build settings are WS_* variables, see
@@ -25,7 +25,6 @@ SHELL := bash
 
 WS_REGISTRY ?=
 WS_TAG      ?= local
-PASSWORD    ?= change-me
 BAKE        := docker buildx bake -f images/docker-bake.hcl --load $(BAKE_ARGS)
 BAKE_NOLOAD := docker buildx bake -f images/docker-bake.hcl $(BAKE_ARGS)
 export WS_REGISTRY WS_TAG
@@ -33,7 +32,7 @@ export WS_REGISTRY WS_TAG
 ref = $(if $(WS_REGISTRY),$(WS_REGISTRY)/)ws-$(1):$(WS_TAG)
 
 .DEFAULT_GOAL := help
-.PHONY: help image smoke lint check check-ci scan ci refresh custom run-devbox run-data run-agent prune-cache
+.PHONY: help image smoke lint check check-ci check-custom scan ci refresh custom run-devbox run-data run-agent prune-cache
 
 LINT_IMAGE    = $(call ref,lint)
 SCAN_IMAGE    = $(call ref,scan)
@@ -82,7 +81,7 @@ lint:
 	    echo "== actions pinned to commit SHAs"; \
 	    if grep -rnE "uses: *[^ ]+@" .github/workflows | grep -vE "@[0-9a-f]{40}( |$$)"; then \
 	      echo "unpinned action(s) above: pin to a full commit SHA" >&2; exit 1; fi; \
-	    echo "== shellcheck"; shellcheck images/smoke.sh tests/check-mode.sh ansible/apply.sh .github/scripts/*.sh \
+	    echo "== shellcheck"; shellcheck images/smoke.sh tests/*.sh ansible/apply.sh .github/scripts/*.sh \
 	      ansible/roles/base/files/ws-init ansible/roles/base/files/ws-info'
 
 # check with the CI policy (blocking vs report-only), limited to PROFILE when given.
@@ -101,7 +100,7 @@ ci:
 	$(MAKE) smoke PROFILE="$(CI_SELECTED)"
 	$(MAKE) check-ci PROFILE="$(CI_SELECTED)"
 	$(MAKE) scan PROFILE="$(CI_SELECTED)"
-	$(if $(filter devbox,$(CI_SELECTED)),$(MAKE) custom FROM=devbox ROLES=hello_custom && $(MAKE) smoke PROFILE=custom CUSTOM_ROLES=hello_custom)
+	$(if $(filter devbox,$(CI_SELECTED)),$(MAKE) check-custom)
 
 # Builds the `check` stage on top of the image stage (from the build cache: run make image first).
 check:
@@ -145,16 +144,23 @@ refresh:
 	$(MAKE) check PROFILE="$(or $(PROFILE),$(REFRESH_PROFILES))" BAKE_ARGS="$(BAKE_ARGS) --pull"
 	$(MAKE) scan PROFILE="$(or $(PROFILE),$(REFRESH_PROFILES))"
 
+custom: export WS_CUSTOM_VARS = $(value VARS)
 custom:
 	@test -n "$(ROLES)" || { echo "usage: make custom FROM=<profile> ROLES=<role>[,<role>]" >&2; exit 2; }
-	WS_CUSTOM_FROM=$(or $(FROM),devbox) WS_CUSTOM_ROLES=$(ROLES) WS_CUSTOM_VARS='$(VARS)' $(BAKE) custom
+	WS_CUSTOM_FROM=$(or $(FROM),devbox) WS_CUSTOM_ROLES=$(ROLES) $(BAKE) custom
+
+# Exercise JSON role overrides and effective privilege revocation on a derived image.
+check-custom:
+	$(MAKE) custom FROM=devbox ROLES=base,hello_custom VARS='{"base_passwordless_sudo":false}'
+	$(MAKE) smoke PROFILE=custom CUSTOM_ROLES=hello_custom
+	docker run --rm $(call ref,custom) sh -ec 'test ! -e /etc/sudoers.d/90-ws-user && ! sudo -n true'
 
 run-devbox:
-	docker run --rm -it -p 127.0.0.1:13337:13337 -e PASSWORD=$(PASSWORD) \
+	docker run --rm -it -p 127.0.0.1:13337:13337 -e PASSWORD \
 	  -v ws-devbox-home:/home/user $(call ref,devbox)
 
 run-data:
-	docker run --rm -it -p 127.0.0.1:3000:3000 -p 127.0.0.1:8501:8501 \
+	docker run --rm -it -p 127.0.0.1:3000:3000 -p 127.0.0.1:8501:8501 -e PASSWORD \
 	  -v ws-data-home:/home/user $(call ref,data)
 
 run-agent:
