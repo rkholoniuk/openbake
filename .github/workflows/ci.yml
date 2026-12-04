@@ -85,6 +85,4 @@ jobs:
         run: make scan PROFILE="minimal devbox data agent"
 
       - name: Custom image
-        run: |
-          make custom FROM=devbox ROLES=hello_custom
-          make smoke PROFILE=custom CUSTOM_ROLES=hello_custom
+        run: make check-custom

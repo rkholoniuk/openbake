@@ -3,7 +3,7 @@ import os
 import dagster as dg
 from sqlalchemy import Engine, create_engine
 
-DEFAULT_DATABASE_URL = "postgresql+psycopg://user:dev@localhost:5432/analytics"
+DEFAULT_DATABASE_URL = "postgresql+psycopg:///analytics"
 
 
 def database_url() -> str:

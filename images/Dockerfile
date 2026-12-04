@@ -100,7 +100,7 @@ RUN --mount=type=bind,from=ansible,source=/opt/ansible,target=/opt/ansible \
     /opt/ansible/apply.sh runtimes -e ws_target=image
 
 # ---------------------------------------------------------------------------
-# devbox: code-server, Neovim + LazyVim, Python and Node versions, git
+# devbox: code-server, Neovim, Python and Node versions, git
 # ---------------------------------------------------------------------------
 FROM runtimes AS devbox
 ARG WSV_NEOVIM_VERSION
@@ -130,6 +130,8 @@ RUN --mount=type=bind,from=ansible,source=/opt/ansible,target=/opt/ansible \
     /opt/ansible/apply.sh postgres -e ws_target=image -e ws_profile=data
 RUN --mount=type=bind,from=ansible,source=/opt/ansible,target=/opt/ansible \
     --mount=type=bind,source=ansible/roles/data_sample,target=/opt/roles/data_sample \
+    --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     --mount=type=cache,target=/var/cache/uv,sharing=locked \
     /opt/ansible/apply.sh data_sample -e ws_target=image -e ws_profile=data
 USER user
@@ -164,7 +166,6 @@ RUN --mount=type=bind,from=ansible,source=/opt/ansible,target=/opt/ansible \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     --mount=type=cache,target=/var/cache/ws,sharing=locked \
     --mount=type=cache,target=/root/.npm \
-    --mount=type=secret,id=github_token,required=false \
     test -n "${CUSTOM_ROLES}" || { echo "CUSTOM_ROLES is empty" >&2; exit 1; }; \
     ANSIBLE_ROLES_PATH=/opt/custom-roles:/opt/roles /opt/ansible/apply.sh "${CUSTOM_ROLES}" -e ws_target=image
 USER user
