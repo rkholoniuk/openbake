@@ -6,5 +6,16 @@
 #   - id: CVE-2026-12345
 #     statement: "not reachable: the vulnerable code path is only used by X"
 #     expired_at: 2026-12-14
-vulnerabilities: []
+vulnerabilities:
+  # cross-spawn 7.0.6 inside the npm 10.9.9 that ships with Node 22.23.5, the
+  # newest 22.x: no Node 22 release bundles a fixed npm yet. Scoped to Node 22's
+  # npm so any other copy of cross-spawn still fails the gate.
+  - id: CVE-2026-137199
+    paths:
+      - "opt/mise/installs/node/22.*/lib/node_modules/npm/node_modules/cross-spawn/package.json"
+    statement: >-
+      not reachable: the flaw is command injection on Windows when spawning
+      batch files; the images are Linux only. Drop once a Node 22 release
+      ships npm with cross-spawn >= 7.1.0.
+    expired_at: 2027-01-05
 secrets: []

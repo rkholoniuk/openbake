@@ -177,7 +177,7 @@ variables (`WSV_CUSTOM_VARS` stays for `make custom`).
 ```yaml
 versions:
   code_server:
-    version: "4.145.2"   # renovate: datasource=github-releases depName=coder/code-server
+    version: "4.149.0"   # renovate: datasource=github-releases depName=coder/code-server
     url: "https://github.com/coder/code-server/releases/download/v{version}/code-server-{version}-linux-{arch}.tar.gz"
     arch: { amd64: amd64, arm64: arm64 }
     sha256: { amd64: "<hex>", arm64: "<hex>" }
