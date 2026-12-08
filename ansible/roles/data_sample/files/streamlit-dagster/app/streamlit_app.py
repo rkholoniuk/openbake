@@ -8,7 +8,7 @@ import pandas as pd
 import streamlit as st
 from sqlalchemy import create_engine, inspect
 
-DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql+psycopg://user:dev@localhost:5432/analytics")
+DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql+psycopg:///analytics")
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 TABLES = {"daily_revenue", "revenue_by_category"}
 
