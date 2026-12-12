@@ -17,6 +17,21 @@
   loop: "{{ git_system_config | dict2items }}"
   changed_when: false
 
+- name: Install ws-repo (make up REPO=) and the env-file credential helper
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    mode: "0755"
+  loop: [ws-repo, git-credential-ws]
+
+- name: Image git uses the env-file credential helper
+  # git-credential-ws: HTTPS tokens from the workspace env file (GH_TOKEN,
+  # GIT_TOKEN + GIT_TOKEN_HOST), read when git asks; nothing is stored. Images
+  # only: on a machine it would take precedence over the user's own helpers.
+  ansible.builtin.command: git config --system credential.helper ws  # noqa: command-instead-of-module
+  changed_when: false
+  when: ws_target | default('host') == 'image'
+
 - name: Fetch GitHub SSH host keys over HTTPS
   ansible.builtin.uri:
     url: https://api.github.com/meta

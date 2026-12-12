@@ -11,8 +11,17 @@
 #   make refresh [PROFILE=devbox]    rebuild from scratch (pinned base + today's security updates),
 #                                    then smoke, check and scan. A plain `make image` reuses cached layers.
 #   make custom FROM=agent ROLES=hello_custom [VARS='{"hello_custom_packages":["htop"]}']
-#   make run-devbox                  code-server on http://127.0.0.1:13337 (prompts for a password)
-#   make run-data | run-agent        temporary until `make up` (M6)
+#
+# Workspaces (OpenTofu applies templates/docker on the current Docker endpoint;
+# DOCKER_HOST=ssh://user@host for a remote one). Build the image first.
+#   make up PROFILE=devbox [NAME=devbox] [IMAGE=ref] [BIND=127.0.0.1] [WS_ENV='{"TZ":"UTC"}']
+#   make up PROFILE=agent NAME=myapp REPO=<git-url> [DIR=myapp]
+#                                    clone into ~/workspace/<DIR> once; shells and editors open it
+#   make stop NAME=devbox            remove the container, keep the home volume
+#   make down NAME=devbox [CONFIRM=yes]  delete container, home volume and state
+#   make ls | make shell NAME= | make password NAME=
+#   make test-template               tofu fmt/validate/test for templates/docker (no daemon needed)
+#   make test-workspace [PROFILE=devbox]  lifecycle test against the local daemon
 #
 # Images are ws-<profile>:$(WS_TAG). Build settings are WS_* variables, see
 # images/docker-bake.hcl, e.g.
@@ -32,7 +41,8 @@ export WS_REGISTRY WS_TAG
 ref = $(if $(WS_REGISTRY),$(WS_REGISTRY)/)ws-$(1):$(WS_TAG)
 
 .DEFAULT_GOAL := help
-.PHONY: help image smoke lint check check-ci check-custom scan ci refresh custom run-devbox run-data run-agent prune-cache
+.PHONY: help image smoke lint check check-ci check-custom scan ci refresh custom prune-cache \
+	up stop down ls shell password test-template test-workspace tofu-lock
 
 LINT_IMAGE    = $(call ref,lint)
 SCAN_IMAGE    = $(call ref,scan)
@@ -62,7 +72,7 @@ smoke:
 
 # All tools run in a container built from the Dockerfile `lint` stage.
 lint:
-	docker buildx bake -f images/docker-bake.hcl --print minimal devbox data agent custom lint check scan > /dev/null
+	docker buildx bake -f images/docker-bake.hcl --print minimal devbox data agent custom lint check scan tofu > /dev/null
 	$(BAKE) lint
 	docker run --rm -v "$(CURDIR):/src:ro" -e ANSIBLE_ROLES_PATH=/src/custom/roles:/src/ansible/roles \
 	  -e ANSIBLE_CONFIG=/src/ansible/ansible.cfg -e HOME=/tmp $(LINT_IMAGE) sh -euc '\
@@ -81,8 +91,9 @@ lint:
 	    echo "== actions pinned to commit SHAs"; \
 	    if grep -rnE "uses: *[^ ]+@" .github/workflows | grep -vE "@[0-9a-f]{40}( |$$)"; then \
 	      echo "unpinned action(s) above: pin to a full commit SHA" >&2; exit 1; fi; \
-	    echo "== shellcheck"; shellcheck images/smoke.sh tests/*.sh ansible/apply.sh .github/scripts/*.sh \
-	      ansible/roles/base/files/ws-init ansible/roles/base/files/ws-info'
+	    echo "== shellcheck"; shellcheck images/smoke.sh tests/*.sh scripts/*.sh ansible/apply.sh .github/scripts/*.sh \
+	      ansible/roles/base/files/ws-init ansible/roles/base/files/ws-info ansible/roles/base/files/ws-env.sh \
+	      ansible/roles/git/files/ws-repo ansible/roles/git/files/git-credential-ws'
 
 # check with the CI policy (blocking vs report-only), limited to PROFILE when given.
 CI_SELECTED = $(or $(PROFILE),$(CI_PROFILES))
@@ -96,8 +107,10 @@ check-ci:
 CI_PROFILES ?= minimal devbox data agent
 ci:
 	$(MAKE) lint
+	$(MAKE) test-template
 	$(MAKE) image PROFILE="$(CI_SELECTED)"
 	$(MAKE) smoke PROFILE="$(CI_SELECTED)"
+	$(if $(filter devbox,$(CI_SELECTED)),$(MAKE) test-workspace PROFILE=devbox)
 	$(MAKE) check-ci PROFILE="$(CI_SELECTED)"
 	$(MAKE) scan PROFILE="$(CI_SELECTED)"
 	$(if $(filter devbox,$(CI_SELECTED)),$(MAKE) check-custom)
@@ -155,17 +168,42 @@ check-custom:
 	$(MAKE) smoke PROFILE=custom CUSTOM_ROLES=hello_custom
 	docker run --rm $(call ref,custom) sh -ec 'test ! -e /etc/sudoers.d/90-ws-user && ! sudo -n true'
 
-run-devbox:
-	docker run --rm -it -p 127.0.0.1:13337:13337 -e PASSWORD \
-	  -v ws-devbox-home:/home/user $(call ref,devbox)
+# Workspace lifecycle: scripts/workspace.sh (design 6.4). Values go to the
+# script as WS_* variables, unexpanded; none of them may hold a secret. Only
+# values given to make count, not same-named environment variables (WSL sets NAME).
+WS_TARGETS := up stop down ls shell password
+ws_arg = $(if $(filter command line file override,$(origin $(1))),$(value $(1)))
+$(WS_TARGETS): export WS_PROFILE = $(call ws_arg,PROFILE)
+$(WS_TARGETS): export WS_NAME = $(call ws_arg,NAME)
+$(WS_TARGETS): export WS_IMAGE = $(call ws_arg,IMAGE)
+$(WS_TARGETS): export WS_REPO = $(call ws_arg,REPO)
+$(WS_TARGETS): export WS_DIR = $(call ws_arg,DIR)
+$(WS_TARGETS): export WS_BIND = $(call ws_arg,BIND)
+$(WS_TARGETS): export WS_CONFIRM = $(call ws_arg,CONFIRM)
+$(WS_TARGETS):
+	@bash scripts/workspace.sh $@
 
-run-data:
-	docker run --rm -it -p 127.0.0.1:3000:3000 -p 127.0.0.1:8501:8501 -e PASSWORD \
-	  -v ws-data-home:/home/user $(call ref,data)
+TOFU_IMAGE = $(call ref,tofu)
+# fmt, validate and the plan-level tests (mocked Docker provider: no daemon access).
+test-template:
+	$(BAKE) tofu
+	docker run --rm -v "$(CURDIR):/src:ro" -v ws-tofu-plugins:/tmp/tofu-plugins -w /src/templates/docker \
+	  -e TF_DATA_DIR=/tmp/tofu-data -e TF_PLUGIN_CACHE_DIR=/tmp/tofu-plugins --entrypoint sh $(TOFU_IMAGE) -euc '\
+	    tofu init -backend=false -lockfile=readonly -input=false -no-color > /dev/null; \
+	    echo "== tofu fmt"; tofu fmt -check -recursive -diff -no-color; \
+	    echo "== tofu validate"; tofu validate -no-color; \
+	    echo "== tofu test"; tofu test -no-color'
 
-run-agent:
-	docker run --rm -it -e ANTHROPIC_API_KEY -e OPENAI_API_KEY \
-	  -v ws-agent-home:/home/user $(call ref,agent)
+# Lifecycle against the local daemon, including REPO= (needs ws-<profile>:local).
+test-workspace:
+	bash tests/workspace.sh $(or $(PROFILE),devbox)
+
+# Regenerate templates/docker/.terraform.lock.hcl after a provider version change.
+tofu-lock:
+	$(BAKE) tofu
+	docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e TF_DATA_DIR=/tmp/tofu-data \
+	  -v "$(CURDIR)/templates/docker:/src" -w /src $(TOFU_IMAGE) \
+	  providers lock -platform=linux_amd64 -platform=linux_arm64
 
 # BuildKit keeps apt/npm/uv/download caches between builds; this clears them.
 prune-cache:

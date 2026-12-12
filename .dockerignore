@@ -1,0 +1,5 @@
+# Build context is the repo root; keep state, tool caches and git out of it.
+.git
+.state
+.tools
+**/*.env

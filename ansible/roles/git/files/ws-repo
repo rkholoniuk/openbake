@@ -1,0 +1,115 @@
+#!/bin/bash
+# Clone a Git repository into the persistent workspace home.
+#
+#   ws-repo clone <url> [<dir>]
+#
+# `make up REPO=<url> [DIR=<dir>]` runs this inside the workspace as the
+# workspace user. The checkout goes to ~/workspace/<dir> (default: the
+# repository name) and is recorded in ~/.local/state/ws/workdir, so new shells,
+# `make shell` and code-server open it.
+#
+# Safe to repeat: an existing checkout of the same repository is kept as it is
+# (branch, untracked files and uncommitted edits); nothing is fetched or reset.
+# A directory holding something else is never touched. The clone goes to
+# ~/workspace/.<dir>.ws-clone first and is renamed when complete, so an
+# interrupted clone leaves nothing at <dir> and the next run starts over.
+#
+# URLs: https://, ssh:// or git@host:path. Credentials never go in the URL:
+# HTTPS tokens come from the workspace env file through git-credential-ws.
+# The last line printed is `ws-repo: status=cloned|kept dir=<dir>`.
+set -euo pipefail
+
+die() { # die <exit code> <message>
+  echo "ws-repo: $2" >&2
+  exit "$1"
+}
+
+if [ "${1:-}" != clone ] || [ $# -lt 2 ] || [ $# -gt 3 ]; then
+  die 2 "usage: ws-repo clone <url> [<dir>]"
+fi
+url=$2
+dir=${3:-}
+
+# --- validate the URL --------------------------------------------------------
+case $url in
+  -* | *[[:space:]]*) die 2 "invalid repository URL" ;;
+esac
+if [[ $url =~ ^https:// ]]; then
+  if [[ $url =~ ^https://[^/]*@ ]]; then
+    die 2 "don't put credentials in the URL; set GH_TOKEN (or GIT_TOKEN and GIT_TOKEN_HOST) in the workspace env file"
+  fi
+elif [[ $url =~ ^ssh:// ]]; then
+  if [[ $url =~ ^ssh://[^/@]*:[^/@]*@ ]]; then
+    die 2 "don't put a password in the URL"
+  fi
+elif [[ $url =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^/] ]]; then
+  : # scp-like git@host:path
+else
+  die 2 "unsupported repository URL (use https://, ssh:// or git@host:path)"
+fi
+
+# --- checkout directory ------------------------------------------------------
+if [ -z "$dir" ]; then
+  dir=${url%/}
+  dir=${dir%.git}
+  dir=${dir##*/}
+  dir=${dir##*:}
+fi
+if ! [[ $dir =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ $dir == *..* ]]; then
+  die 2 "invalid checkout directory '$dir' (letters, digits, '.', '_', '-'; set DIR=)"
+fi
+
+root=$HOME/workspace
+target=$root/$dir
+tmp=$root/.$dir.ws-clone
+state=$HOME/.local/state/ws
+mkdir -p "$root" "$state"
+
+# One clone at a time per workspace (an abandoned `docker exec` may still run).
+exec 9> "$state/repo.lock"
+flock -n 9 || die 4 "another clone is running in this workspace; wait for it or restart the workspace (make stop, then make up)"
+
+same_repo() { # same_repo <url-a> <url-b>: equal after dropping a trailing / and .git
+  local a=${1%/} b=${2%/}
+  [ "${a%.git}" = "${b%.git}" ]
+}
+
+record() { # record <status>
+  printf '%s\n' "$dir" > "$state/workdir.tmp"
+  mv "$state/workdir.tmp" "$state/workdir"
+  echo "ws-repo: status=$1 dir=$dir"
+}
+
+if [ -e "$target" ] || [ -L "$target" ]; then
+  if [ -d "$target" ] && [ ! -L "$target" ] && [ -e "$target/.git" ]; then
+    origin=$(git -C "$target" remote get-url origin 2> /dev/null || true)
+    if same_repo "$origin" "$url"; then
+      branch=$(git -C "$target" branch --show-current 2> /dev/null || true)
+      echo "Keeping the existing checkout ~/workspace/$dir (branch ${branch:-detached HEAD}); nothing was fetched or changed."
+      record kept
+      exit 0
+    fi
+    # the message names the path as the user sees it
+    # shellcheck disable=SC2088
+    die 3 "~/workspace/$dir already holds ${origin:-a repository without an origin remote}, not $url. Nothing was changed. Clone next to it with DIR=<other-name>, or move ~/workspace/$dir away first."
+  fi
+  # shellcheck disable=SC2088
+  die 3 "~/workspace/$dir exists and is not a checkout of $url. Nothing was changed. Clone next to it with DIR=<other-name>, or move ~/workspace/$dir away first."
+fi
+
+if [ -e "$tmp" ]; then
+  echo "Removing an incomplete earlier clone (~/workspace/.$dir.ws-clone)."
+  rm -rf -- "$tmp"
+fi
+
+# No prompts (nobody can answer them here); only https and ssh, also for
+# redirects and submodules; ssh never asks for a password or passphrase.
+export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https:ssh GCM_INTERACTIVE=never
+export GIT_SSH_COMMAND="ssh -o BatchMode=yes"
+echo "Cloning $url into ~/workspace/$dir"
+if ! git clone --quiet -- "$url" "$tmp"; then
+  rm -rf -- "$tmp"
+  die 5 "clone failed. For a private HTTPS repository set GH_TOKEN (github.com) or GIT_TOKEN and GIT_TOKEN_HOST in the workspace env file (make up prints its path), then run make up again."
+fi
+mv -- "$tmp" "$target"
+record cloned

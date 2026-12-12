@@ -7,9 +7,15 @@
 # editor config, plugins and sample projects) into $HOME. Existing files are
 # never overwritten.
 #
+# Then it loads the workspace env file (/run/ws/env, mounted read-only by
+# `make up`; see /usr/local/lib/ws/env.sh for the format) so the main command
+# gets PASSWORD and API keys, and sets WS_WORKSPACE (unless the env file did) to
+# the folder editors open: the checkout from `make up REPO=...`, else
+# ~/workspace.
+#
 # WORKDIR is $HOME (always present as the mount point); we move into
-# ~/workspace here, because a runtime-created WORKDIR on an empty volume would
-# be owned by root.
+# WS_WORKSPACE here, because a runtime-created WORKDIR on an empty volume would
+# be owned by root. `make shell` runs `ws-init bash -l` for the same start.
 set -eu
 
 home="${HOME:-/home/user}"
@@ -25,8 +31,23 @@ if [ -w "$home" ] && [ ! -e "$marker" ]; then
   date -u +%Y-%m-%dT%H:%M:%SZ > "$marker"
 fi
 
-if [ "$(pwd)" = "$home" ] && [ -d "$home/workspace" ]; then
-  cd "$home/workspace"
+if [ -r /usr/local/lib/ws/env.sh ]; then
+  # ws-env.sh, installed by the base role
+  # shellcheck source=/dev/null
+  . /usr/local/lib/ws/env.sh
+  ws_env_load /run/ws/env
+  if [ -z "${WS_WORKSPACE:-}" ]; then
+    WS_WORKSPACE=$(ws_workspace_dir)
+  fi
+  export WS_WORKSPACE
+fi
+
+if [ "$(pwd)" = "$home" ]; then
+  if [ -n "${WS_WORKSPACE:-}" ] && [ -d "$WS_WORKSPACE" ]; then
+    cd "$WS_WORKSPACE"
+  elif [ -d "$home/workspace" ]; then
+    cd "$home/workspace"
+  fi
 fi
 
 exec "$@"

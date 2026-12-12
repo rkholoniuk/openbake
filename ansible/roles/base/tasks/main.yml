@@ -75,6 +75,29 @@
     mode: "0755"
   loop: [ws-init, ws-info]
 
+- name: Create the ws shell library directory
+  ansible.builtin.file:
+    path: /usr/local/lib/ws
+    state: directory
+    mode: "0755"
+
+- name: Install the env-file parser shared by ws-init, login shells and git
+  ansible.builtin.copy:
+    src: ws-env.sh
+    dest: /usr/local/lib/ws/env.sh
+    mode: "0644"
+
+- name: Login shells load the workspace env file (make up mounts it at /run/ws/env)
+  ansible.builtin.copy:
+    dest: /etc/profile.d/ws-env.sh
+    mode: "0644"
+    content: |
+      # Workspace env file (PASSWORD, API keys); format in /usr/local/lib/ws/env.sh.
+      if [ -r /usr/local/lib/ws/env.sh ]; then
+        . /usr/local/lib/ws/env.sh
+        ws_env_load /run/ws/env
+      fi
+
 - name: Login-shell PATH for tools installed under /opt
   ansible.builtin.copy:
     dest: /etc/profile.d/ws.sh
