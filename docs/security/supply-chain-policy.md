@@ -24,11 +24,12 @@ SBOMs, this policy and a vulnerability process, which is why we keep them.
 |---|---|---|
 | Docker Hub `ubuntu:24.04` | base image | multi-arch index digest in `images/Dockerfile` |
 | Ubuntu archive (signed) | apt packages, including nginx and OpenSSL for dashboard authentication | archive signatures; `apt-get upgrade` on every from-scratch build |
-| GitHub releases | mise, Neovim, code-server, yq, gh, Trivy, OSV-Scanner, actionlint | version + sha256 per architecture, checked against the release's checksum file or GitHub's asset digest; a version without a pinned checksum fails (**build**) |
+| GitHub releases | mise, Neovim, code-server, yq, gh, Trivy, OSV-Scanner, actionlint, OpenTofu (`ws-tofu` tool image) | version + sha256 per architecture, checked against the release's checksum file or GitHub's asset digest; a version without a pinned checksum fails (**build**) |
 | npmjs.org | Codex and Claude Code CLIs and their dependencies | `ansible/roles/agents/files/package-lock.json` (registry, integrity and install scripts checked by `scripts/check-npm-lock.py`, **CI**), `npm ci --ignore-scripts` |
 | PyPI | ansible-core, lint tools, uv; data sample deps | version + sha256 (`--require-hashes --only-binary :all:`); `uv.lock` (`uv sync --frozen --no-build`) |
 | mise (python-build-standalone, nodejs.org) | Python and Node | major/minor versions in role defaults, resolved at build time; `mise.lock` *(M3)* (gap, section 10) |
 | Open VSX | code-server extensions | none installed until pinned *(M3)* |
+| OpenTofu Registry (`registry.opentofu.org`) | `kreuzwerker/docker` provider for the workspace template (runs in the `ws-tofu` tool image, never in a workspace image) | exact version in `templates/docker/versions.tf`; `h1:`/`zh:` hashes for linux amd64 and arm64 in the committed `.terraform.lock.hcl`, enforced with `tofu init -lockfile=readonly` (**build**); regenerate with `make tofu-lock` |
 | GitHub Actions | CI | full commit SHA, version in a comment (`make lint` rejects anything else) |
 
 A new source needs a PR that adds it to this table.
@@ -116,4 +117,5 @@ This policy is reviewed every quarter and whenever a gate or source changes.
 | Python and Node versions are major/minor (`3.12`, `24`), resolved by mise at build time | a different patch release on each fresh build | `mise.lock` (M3) |
 | npm itself comes with Node; the Dockerfile frontend is BuildKit's built-in one | not pinned separately | covered by the Node and BuildKit pins (M3) |
 | OSV image scans see OS and language packages, not git-cloned plugins, native binaries or the custom image | malware in those isn't detected by OSV | pins above; ClamAV scan *(v0.2)* |
+| The `ws-tofu` tool image is not scanned by `make scan` (only workspace images are) | a vulnerable OpenTofu or openssh-client in the tool image goes unnoticed | it runs only on the developer's machine with the repo read-only; replaced by the runner, which is scanned and signed *(M9)* |
 | The gates depend on osv.dev and Trivy's database being reachable | a scan can't run offline | the gates fail closed (no result is a failure) |

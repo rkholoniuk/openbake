@@ -1,0 +1,466 @@
+#!/usr/bin/env bash
+# Workspace lifecycle on a Docker endpoint: the Makefile's up, stop, down, ls,
+# shell and password targets. OpenTofu applies templates/docker from the
+# ws-tofu tool image (Docker is the only prerequisite); state lives in
+# .state/<host-id>/<name>/ and the env file in ~/.config/ws/<host-id>/<name>.env.
+#
+#   scripts/workspace.sh up|stop|down|ls|shell|password
+#
+# Inputs (set by the Makefile from PROFILE=, NAME=, ...; none of them is a secret):
+#   WS_PROFILE  profile (up; defaults to the one the workspace was created with)
+#   WS_NAME     workspace name (default: the profile)
+#   WS_IMAGE    image reference (default: ws-<profile>:<WS_TAG>, built with make image)
+#   WS_REPO     Git URL to clone into ~/workspace/<dir> (up)
+#   WS_DIR      checkout directory name under ~/workspace (up, with WS_REPO)
+#   WS_ENV      JSON object of non-secret container variables (up)
+#   WS_BIND     address for published ports (up; default 127.0.0.1)
+#   WS_CONFIRM  yes = don't ask before deleting (down)
+# See docs/design/phase1-design.md, section 6.4.
+set -euo pipefail
+
+cmd=${1:-}
+repo_root=$(cd "$(dirname "$0")/.." && pwd -P)
+
+die() {
+  echo "make $cmd: $*" >&2
+  exit 1
+}
+
+case $cmd in
+  up | stop | down | ls | shell | password) ;;
+  *) die "usage: scripts/workspace.sh up|stop|down|ls|shell|password" ;;
+esac
+
+# --- endpoint and state ------------------------------------------------------
+endpoint=$(bash "$repo_root/scripts/docker-endpoint.sh") || die "can't resolve the Docker endpoint (is Docker running?)"
+case $endpoint in
+  unix://*) kind=local ;;
+  ssh://*) kind=ssh ;;
+  *) die "Docker endpoint '$endpoint' is not supported; use a local socket or DOCKER_HOST=ssh://user@host" ;;
+esac
+
+sha12() {
+  if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi | cut -c1-12
+}
+host_id="$kind-$(printf '%s' "$endpoint" | sha12)"
+state_root=$repo_root/.state/$host_id
+env_dir=$HOME/.config/ws/$host_id
+
+prefix=${WS_REGISTRY:+$WS_REGISTRY/}
+tag=${WS_TAG:-local}
+
+name=${WS_NAME:-${WS_PROFILE:-}}
+if [ "$cmd" != ls ]; then
+  [ -n "$name" ] || die "NAME= is required"
+  [[ $name =~ ^[a-z0-9][a-z0-9_.-]{0,62}$ ]] \
+    || die "invalid NAME '$name' (start with a-z or 0-9; then a-z, 0-9, '.', '_', '-'; at most 63 characters)"
+fi
+sd=$state_root/$name
+tfvars=$sd/workspace.tfvars.json
+container=ws-$name
+volume=ws-$name-home
+env_file=$env_dir/$name.env
+
+stored() { # stored <key>: a string value from this workspace's tfvars
+  [ -f "$tfvars" ] || return 0
+  sed -n "s/^  \"$1\": \"\(.*\)\",\{0,1\}\$/\1/p" "$tfvars"
+}
+
+# --- ssh endpoints -----------------------------------------------------------
+ssh_cmd=()
+if [ "$kind" = ssh ]; then
+  ssh_target=${endpoint#ssh://}
+  ssh_target=${ssh_target%%/*}
+  ssh_port=
+  if [[ $ssh_target =~ ^(.*):([0-9]+)$ ]]; then
+    ssh_target=${BASH_REMATCH[1]}
+    ssh_port=${BASH_REMATCH[2]}
+  fi
+  ssh_cmd=(ssh -o BatchMode=yes ${ssh_port:+-p "$ssh_port"} "$ssh_target")
+fi
+
+remote_env_dir() {
+  local home
+  # $HOME expands on the remote host
+  # shellcheck disable=SC2016
+  home=$("${ssh_cmd[@]}" 'printf %s "$HOME"') || die "can't reach $ssh_target over ssh"
+  [[ $home =~ ^/[A-Za-z0-9._/-]*$ ]] || die "unexpected remote home directory '$home'"
+  printf '%s\n' "$home/.config/ws/$host_id"
+}
+
+# --- OpenTofu in the tool image ----------------------------------------------
+# The tool container runs on the local Docker daemon. For a local endpoint
+# that is the workspace daemon too (socket mounted); for ssh:// the Docker
+# provider dials the remote host itself (DOCKER_HOST, SSH agent, known_hosts).
+tofu_image=${prefix}ws-tofu:$tag
+tool_docker=(docker)
+[ "$kind" = ssh ] && tool_docker=(env -u DOCKER_HOST docker)
+
+ensure_tofu_image() {
+  # Always bake (cached: about a second) so the image matches images/Dockerfile.
+  (cd "$repo_root" && env -u DOCKER_HOST docker buildx bake -f images/docker-bake.hcl --load --progress quiet tofu > /dev/null) \
+    || die "building the OpenTofu tool image failed (docker buildx bake tofu)"
+}
+
+tofu_args=()
+setup_tofu() {
+  local vm_backed=0 rootless=0 sock gid ssh_opts passwd
+  # These describe the local daemon, which runs the tool container (also for ssh://).
+  if [ "$(uname -s)" = Darwin ] || "${tool_docker[@]}" info -f '{{.OperatingSystem}}' 2> /dev/null | grep -q 'Docker Desktop'; then
+    vm_backed=1 # the daemon runs in a VM: its socket there is /var/run/docker.sock
+  fi
+  if "${tool_docker[@]}" info -f '{{.SecurityOptions}}' 2> /dev/null | grep -q rootless; then
+    rootless=1
+  fi
+  if [ "$kind" = local ]; then
+    sock=${endpoint#unix://}
+    [ "$vm_backed" = 1 ] && sock=/var/run/docker.sock
+    tofu_args+=(-v "$sock:/var/run/docker.sock" -e DOCKER_HOST=unix:///var/run/docker.sock)
+  else
+    # The Docker provider runs `ssh` in the tool container: give it the caller's
+    # known_hosts and config at fixed paths (ssh_opts, because ssh takes ~/.ssh
+    # from the user database, not $HOME) and the SSH agent; key files stay out.
+    tofu_args+=(-e "DOCKER_HOST=$endpoint")
+    ssh_opts='"-o","BatchMode=yes"'
+    if [ -f "$HOME/.ssh/known_hosts" ]; then
+      tofu_args+=(-v "$HOME/.ssh/known_hosts:/tmp/.ssh/known_hosts:ro")
+      ssh_opts+=',"-o","UserKnownHostsFile=/tmp/.ssh/known_hosts"'
+    fi
+    if [ -f "$HOME/.ssh/config" ]; then
+      tofu_args+=(-v "$HOME/.ssh/config:/tmp/.ssh/config:ro")
+      ssh_opts+=',"-F","/tmp/.ssh/config"'
+    fi
+    tofu_args+=(-e "TF_VAR_docker_ssh_opts=[$ssh_opts]")
+    if [ "$(uname -s)" = Darwin ]; then
+      # Docker Desktop and OrbStack forward the macOS agent here (Colima: not by default).
+      tofu_args+=(-v /run/host-services/ssh-auth.sock:/run/ssh-agent.sock -e SSH_AUTH_SOCK=/run/ssh-agent.sock)
+    elif [ -n "${SSH_AUTH_SOCK:-}" ]; then
+      tofu_args+=(-v "$SSH_AUTH_SOCK:/run/ssh-agent.sock" -e SSH_AUTH_SOCK=/run/ssh-agent.sock)
+    fi
+  fi
+  # Files in .state/ must belong to the caller. VM-backed daemons map bind-mount
+  # writes to the caller already, and rootless root is the caller.
+  if [ "$vm_backed" = 0 ] && [ "$rootless" = 0 ]; then
+    tofu_args+=(-u "$(id -u):$(id -g)")
+    # OpenSSH refuses to run for a uid without a user entry.
+    mkdir -p "$repo_root/.tools"
+    passwd=$repo_root/.tools/passwd-$(id -u)
+    printf 'root:x:0:0:root:/root:/bin/sh\nws:x:%s:%s:ws:/tmp:/bin/sh\n' "$(id -u)" "$(id -g)" > "$passwd"
+    tofu_args+=(-v "$passwd:/etc/passwd:ro")
+    if [ "$kind" = local ]; then
+      gid=$(stat -c %g "$sock")
+      tofu_args+=(--group-add "$gid")
+    fi
+  fi
+  mkdir -p "$repo_root/.tools/tofu-plugins"
+  tofu_args+=(
+    -v "$repo_root:/src:ro"
+    -v "$sd:/src/.state/$host_id/$name"
+    -v "$repo_root/.tools/tofu-plugins:/tmp/tofu-plugins"
+    -e HOME=/tmp
+    -e TF_IN_AUTOMATION=1
+    -e TF_PLUGIN_CACHE_DIR=/tmp/tofu-plugins
+    -e "TF_DATA_DIR=/src/.state/$host_id/$name/.terraform"
+    -e TF_VAR_env
+    -w /src/templates/docker
+  )
+}
+
+tofu() { # tofu <args>: output shown only on failure
+  local out
+  # The template's env variable (JSON object, non-secret) comes from TF_VAR_env:
+  # a value of its own, so WS_ENV can't touch other variables.
+  if ! out=$(TF_VAR_env=${TF_VAR_env:-$(cat "$sd/env.json" 2> /dev/null || echo '{}')} \
+    "${tool_docker[@]}" run --rm "${tofu_args[@]}" "$tofu_image" "$@" -no-color 2>&1); then
+    printf '%s\n' "$out" >&2
+    die "tofu $1 failed (output above)"
+  fi
+}
+
+tofu_init() {
+  ensure_tofu_image
+  setup_tofu
+  tofu init -input=false -lockfile=readonly "-backend-config=path=/src/.state/$host_id/$name/terraform.tfstate"
+}
+
+tofu_apply() { # tofu_apply apply|destroy [tfvars file]: default, the variables of the last good up
+  # OpenTofu reads a copy under a new name: file-sharing caches (Colima's sshfs)
+  # can serve a stale size for a path that was just rewritten.
+  local src=${2:-$tfvars} run
+  run=run-$(date +%s)-$$-$RANDOM.tfvars.json
+  cp "$src" "$sd/$run"
+  # shellcheck disable=SC2064 # expand now: the path of this run's copy
+  trap "rm -f -- '$sd/$run'" EXIT
+  tofu "$1" -input=false -auto-approve "-var-file=/src/.state/$host_id/$name/$run" "${@:3}"
+  rm -f -- "$sd/$run"
+  trap - EXIT
+}
+
+# --- helpers -----------------------------------------------------------------
+json_str() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  printf '"%s"' "$s"
+}
+
+new_uuid() {
+  local u
+  u=$(uuidgen 2> /dev/null || cat /proc/sys/kernel/random/uuid)
+  printf '%s\n' "$u" | tr '[:upper:]' '[:lower:]'
+}
+
+running() {
+  [ "$(docker container inspect -f '{{.State.Running}}' "$container" 2> /dev/null)" = true ]
+}
+
+check_owner() { # check_owner container|volume <name> <state-id>
+  local id other
+  if [ "$1" = container ]; then
+    id=$(docker container inspect -f '{{index .Config.Labels "ws.state-id"}}' "$2" 2> /dev/null) || return 0
+  else
+    id=$(docker volume inspect -f '{{index .Labels "ws.state-id"}}' "$2" 2> /dev/null) || return 0
+  fi
+  [ "$id" = "$3" ] && return 0
+  if [ -z "$id" ] || [ "$id" = "<no value>" ]; then
+    die "$1 $2 already exists and was not created by make up (no ws.state-id label, e.g. from an earlier make run-*). Nothing was changed. Use another NAME=, or remove it with: docker $1 rm $2"
+  fi
+  other=$(grep -lx -- "$id" "$repo_root"/.state/*/*/ID 2> /dev/null | head -1 || true)
+  if [ -n "$other" ]; then
+    die "$1 $2 belongs to the workspace state in $(dirname "$other"), not to $sd. Nothing was changed. Use that state (same Docker endpoint and NAME=), pick another NAME=, or remove the other workspace with make down."
+  fi
+  die "$1 $2 belongs to a workspace state ($id) that is no longer in .state/. Nothing was changed. To take it over, keeping the home volume: mkdir -p $sd && echo $id > $sd/ID$( [ "$1" = container ] && printf ' && docker rm -f %s' "$2"), then make up again. Or pick another NAME=."
+}
+
+ensure_env_file() {
+  local pw
+  if [ ! -e "$env_file" ]; then
+    (umask 077 && mkdir -p "$env_dir")
+    pw=$(set +o pipefail; LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 24)
+    (
+      umask 077
+      cat > "$env_file" << EOF
+# OpenBake workspace env file for $name ($endpoint).
+# KEY=VALUE lines only (KEY: A-Z, 0-9, _); values are used literally, never
+# evaluated. Add API keys here (ANTHROPIC_API_KEY=..., OPENAI_API_KEY=...).
+# GH_TOKEN=... lets git clone and pull private github.com repositories over
+# HTTPS (or GIT_TOKEN=... with GIT_TOKEN_HOST=<host> for another host).
+# Changes apply when the workspace restarts: make stop NAME=$name && make up NAME=$name
+# The file is readable (0644) so the workspace user can read it through the
+# bind mount whatever your uid; its directory is 0700, so other users can't.
+PASSWORD=$pw
+EOF
+    )
+    echo "Created $env_file (PASSWORD generated; see make password NAME=$name)."
+  fi
+  chmod 700 "$HOME/.config/ws" "$env_dir"
+  chmod 644 "$env_file"
+  if [ "$kind" = ssh ]; then
+    local rdir
+    rdir=$(remote_env_dir)
+    "${ssh_cmd[@]}" "umask 077 && mkdir -p '$rdir' && chmod 700 '${rdir%/*}' '$rdir' && cat > '$rdir/$name.env.tmp' && chmod 644 '$rdir/$name.env.tmp' && mv '$rdir/$name.env.tmp' '$rdir/$name.env'" < "$env_file" \
+      || die "copying the env file to $ssh_target failed"
+    env_file_path=$rdir/$name.env
+  else
+    env_file_path=$env_file
+  fi
+}
+
+# --- commands ----------------------------------------------------------------
+cmd_up() {
+  local profile image_ref image_id state_id prev_profile env_json bind
+  prev_profile=$(stored profile)
+  profile=${WS_PROFILE:-$prev_profile}
+  [ -n "$profile" ] || die "PROFILE= is required for a new workspace"
+  [ -f "$repo_root/ansible/profiles/$profile.yml" ] || die "no profile ansible/profiles/$profile.yml"
+  if [ -n "$prev_profile" ] && [ "$prev_profile" != "$profile" ]; then
+    echo "Workspace $name changes profile from $prev_profile to $profile; its home volume is kept."
+  fi
+
+  # IMAGE, BIND and WS_ENV default to what the workspace last ran with, so
+  # `make up NAME=x` brings back the same workspace; a profile change resets IMAGE.
+  if [ -n "${WS_IMAGE:-}" ]; then
+    image_ref=$WS_IMAGE
+  elif [ "$profile" = "$prev_profile" ] && [ -n "$(stored image_ref)" ]; then
+    image_ref=$(stored image_ref)
+  else
+    image_ref=${prefix}ws-$profile:$tag
+  fi
+  image_id=$(docker image inspect -f '{{.Id}}' "$image_ref" 2> /dev/null) \
+    || die "image $image_ref is not on this Docker endpoint. Build it with make image PROFILE=$profile (or pull/load it there and pass IMAGE=)."
+
+  env_json=${WS_ENV:-$(cat "$sd/env.json" 2> /dev/null || echo '{}')}
+  if ! [[ $env_json =~ ^[[:space:]]*\{.*\}[[:space:]]*$ ]] || [[ $env_json == *$'\n'* ]]; then
+    die "WS_ENV must be a one-line JSON object, e.g. WS_ENV='{\"TZ\":\"UTC\"}'"
+  fi
+  bind=${WS_BIND:-$(stored bind_address)}
+  bind=${bind:-127.0.0.1}
+  [[ $bind =~ ^[0-9a-fA-F.:]+$ ]] || die "invalid BIND address '$bind'"
+
+  if [ -s "$sd/ID" ]; then state_id=$(cat "$sd/ID"); else state_id=$(new_uuid); fi
+  check_owner container "$container" "$state_id"
+  check_owner volume "$volume" "$state_id"
+  # Only now: a refused up leaves no state directory behind.
+  mkdir -p "$sd"
+  [ -f "$state_root/ENDPOINT" ] || printf '%s\n' "$endpoint" > "$state_root/ENDPOINT"
+  [ -s "$sd/ID" ] || printf '%s\n' "$state_id" > "$sd/ID"
+
+  ensure_env_file
+
+  # Written next to the last good one and kept only if apply succeeds, so a
+  # refused up (bad WS_ENV, ...) leaves stop and down working.
+  cat > "$tfvars.new" << EOF
+{
+  "profile": $(json_str "$profile"),
+  "name": $(json_str "$name"),
+  "image_ref": $(json_str "$image_ref"),
+  "image_id": $(json_str "$image_id"),
+  "env_file_path": $(json_str "$env_file_path"),
+  "bind_address": $(json_str "$bind"),
+  "state_id": $(json_str "$state_id")
+}
+EOF
+
+  echo "Starting workspace $name ($image_ref) on $endpoint"
+  tofu_init
+  TF_VAR_env=$env_json tofu_apply apply "$tfvars.new" -var running=true
+  mv "$tfvars.new" "$tfvars"
+  printf '%s\n' "$env_json" > "$sd/env.json"
+
+  local checkout=
+  if [ -n "${WS_REPO:-}" ]; then
+    clone_repo
+  fi
+  summary "$image_ref" "$profile" "$checkout"
+}
+
+workdir() { docker exec -u user "$container" sh -c 'cat ~/.local/state/ws/workdir 2> /dev/null || true'; }
+
+stop_clone() {
+  # Without a terminal, Ctrl-C ends `docker exec` but not the clone inside the
+  # container; stop it so its lock is released and a retry starts over.
+  docker exec -u user "$container" pkill -TERM -f '^/bin/bash /usr/local/bin/ws-repo clone ' > /dev/null 2>&1 || true
+  docker exec -u user "$container" pkill -TERM -f '^git clone --quiet -- .* /home/user/workspace/[.].*[.]ws-clone$' > /dev/null 2>&1 || true
+  echo "make up: clone interrupted; run make up again to retry" >&2
+  exit 130
+}
+
+clone_repo() {
+  local log status before
+  docker exec "$container" sh -c 'command -v ws-repo' > /dev/null 2>&1 \
+    || die "the image has no ws-repo; rebuild it (make image) and run make up again"
+  before=$(workdir)
+  log=$(mktemp)
+  trap stop_clone INT TERM
+  set +e
+  if [ -t 0 ] && [ -t 1 ]; then
+    # A terminal: Ctrl-C reaches git through the pseudo-terminal.
+    docker exec -it -u user "$container" ws-repo clone "$WS_REPO" ${WS_DIR:+"$WS_DIR"} | tee "$log"
+  else
+    docker exec -i -u user "$container" ws-repo clone "$WS_REPO" ${WS_DIR:+"$WS_DIR"} < /dev/null | tee "$log"
+  fi
+  status=${PIPESTATUS[0]}
+  set -e
+  trap - INT TERM
+  checkout=$(tr -d '\r' < "$log" | sed -n 's/^ws-repo: status=[a-z]* dir=\([^[:space:]]*\).*/\1/p' | tail -1)
+  rm -f "$log"
+  if [ "$status" = 0 ] && [ "$(workdir)" != "$before" ]; then
+    # Restart so the main process (code-server, ...) opens the checkout.
+    docker restart "$container" > /dev/null
+  fi
+  [ "$status" = 0 ] || die "the workspace is running, but REPO= could not be set up (see above)"
+}
+
+summary() { # summary <image> <profile> <checkout>
+  local ports
+  echo
+  echo "Workspace $name is running: container $container, image $1 (profile $2)."
+  echo "  shell:     make shell NAME=$name"
+  if grep -q '^PASSWORD=' "$env_file" 2> /dev/null; then
+    echo "  password:  make password NAME=$name"
+  fi
+  ports=$(docker port "$container" 2> /dev/null | sed -n 's|^[0-9]*/tcp -> \(.*\)$|\1|p' | sort -u)
+  for p in $ports; do
+    echo "  url:       http://$p/"
+  done
+  if [ -n "$ports" ] && [ "$kind" = ssh ]; then
+    echo "             (on the remote host's loopback: ssh -L <port>:127.0.0.1:<port> $ssh_target)"
+  fi
+  [ -n "$3" ] && echo "  checkout:  ~/workspace/$3"
+  echo "  env file:  $env_file"
+}
+
+cmd_stop() {
+  [ -f "$tfvars" ] || die "no workspace $name on $endpoint (make ls)"
+  tofu_init
+  tofu_apply apply "$tfvars" -var running=false
+  echo "Workspace $name stopped: container removed, home volume $volume kept."
+}
+
+cmd_down() {
+  [ -d "$sd" ] || die "no workspace $name on $endpoint (make ls)"
+  if [ "${WS_CONFIRM:-}" != yes ]; then
+    [ -t 0 ] || die "this deletes workspace $name and every file in its home volume; add CONFIRM=yes"
+    local answer
+    read -r -p "Delete workspace $name and its home volume $volume, with every file in it? Type the name to confirm: " answer
+    [ "$answer" = "$name" ] || die "not confirmed; nothing was deleted"
+  fi
+  # A first up that failed half-way only has the .new variables; destroy with them.
+  [ -f "$tfvars" ] || [ ! -f "$tfvars.new" ] || cp "$tfvars.new" "$tfvars"
+  if [ -f "$tfvars" ]; then
+    tofu_init
+    tofu_apply destroy
+  fi
+  if [ "$kind" = ssh ]; then
+    local rdir
+    if rdir=$( (remote_env_dir) 2> /dev/null) && "${ssh_cmd[@]}" "rm -f '$rdir/$name.env'"; then
+      :
+    else
+      echo "warning: could not remove the env file copy on $ssh_target (~/.config/ws/$host_id/$name.env there)" >&2
+    fi
+  fi
+  rm -rf -- "$sd"
+  echo "Workspace $name deleted (container and home volume). Your env file stays: $env_file"
+}
+
+cmd_ls() {
+  local names n profile cstate vstate
+  echo "Docker endpoint: $endpoint (state: .state/$host_id)"
+  names=$( {
+    for d in "$state_root"/*/; do [ -d "$d" ] && basename "$d"; done
+    docker ps -a --filter label=ws.managed=true --format '{{.Label "ws.name"}}'
+    docker volume ls --filter label=ws.managed=true --format '{{.Label "ws.name"}}'
+  } 2> /dev/null | sort -u)
+  if [ -z "$names" ]; then
+    echo "No workspaces."
+    return
+  fi
+  printf '%-24s %-10s %-10s %-8s %s\n' NAME PROFILE CONTAINER VOLUME STATE
+  for n in $names; do
+    profile=$(sed -n 's/^  "profile": "\(.*\)",$/\1/p' "$state_root/$n/workspace.tfvars.json" 2> /dev/null)
+    cstate=$(docker container inspect -f '{{.State.Status}}' "ws-$n" 2> /dev/null || echo -)
+    if docker volume inspect "ws-$n-home" > /dev/null 2>&1; then vstate=yes; else vstate=-; fi
+    if [ -d "$state_root/$n" ]; then
+      printf '%-24s %-10s %-10s %-8s %s\n' "$n" "${profile:--}" "$cstate" "$vstate" "ok"
+    else
+      printf '%-24s %-10s %-10s %-8s %s\n' "$n" - "$cstate" "$vstate" "no state here (other checkout or lost .state/)"
+    fi
+  done
+}
+
+cmd_shell() {
+  running || die "workspace $name is not running (make up NAME=$name)"
+  local flags=(-i)
+  [ -t 0 ] && flags=(-it)
+  exec docker exec "${flags[@]}" -u user "$container" ws-init bash -l
+}
+
+cmd_password() {
+  [ -f "$env_file" ] || die "no env file for $name on $endpoint ($env_file)"
+  local pw
+  pw=$(sed -n 's/^PASSWORD=//p' "$env_file" | tail -1)
+  [ -n "$pw" ] || die "no PASSWORD in $env_file"
+  printf '%s\n' "$pw"
+}
+
+"cmd_$cmd"

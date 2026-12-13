@@ -1,0 +1,6 @@
+---
+# Test fixture: a machine-only profile, which the template must refuse.
+name: hostonly
+targets: [host]
+roles: [base]
+vars: {}

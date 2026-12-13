@@ -30,6 +30,9 @@ jobs:
       # yamllint, --syntax-check, ansible-lint, actionlint and shellcheck, inside the lint image.
       - name: make lint
         run: make lint
+      # tofu fmt, validate and plan-level tests of templates/docker (mocked provider).
+      - name: Template tests
+        run: make test-template
 
   images:
     needs: lint
@@ -73,6 +76,10 @@ jobs:
 
       - name: Smoke
         run: make smoke PROFILE="minimal devbox data agent"
+
+      # make up/stop/down with REPO= against this runner's Docker daemon.
+      - name: Workspace lifecycle
+        run: make test-workspace PROFILE=devbox
 
       # Re-apply each image's roles with --check --diff: must report changed=0.
       # Blocking for CHECK_BLOCKING, warnings for CHECK_REPORT_ONLY (Makefile),

@@ -244,6 +244,25 @@ ADD --checksum=sha256:983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b2
     https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_arm64 /usr/local/bin/osv-scanner
 FROM osv-${TARGETARCH} AS osv
 
+# tofu: OpenTofu for the workspace template (`make up/stop/down`, `make test-template`).
+# Interim tool image until the runner (T9/T10); OpenTofu no longer supports running
+# its own images directly, so it is built here from the release tarball, pinned by
+# version and sha256 per arch (checked against tofu_<v>_SHA256SUMS and GitHub's
+# asset digests). openssh-client: the Docker provider dials ssh:// endpoints with it.
+FROM os AS tofu-amd64
+ADD --checksum=sha256:a1a6709a90d0e83a8ad8108df9a1aeec7e9d33127670e5a4ccbe244125a79e44 \
+    https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_linux_amd64.tar.gz /tmp/tofu.tgz
+FROM os AS tofu-arm64
+ADD --checksum=sha256:f161e2190a1b1c743748bc73acb2a0d9f139e01334d10fbf5213ced0cf7484aa \
+    https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_linux_arm64.tar.gz /tmp/tofu.tgz
+FROM tofu-${TARGETARCH} AS tofu
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends openssh-client \
+ && tar -xzf /tmp/tofu.tgz -C /usr/local/bin tofu && rm /tmp/tofu.tgz && tofu version
+ENV TF_IN_AUTOMATION=1 CHECKPOINT_DISABLE=1
+ENTRYPOINT ["tofu"]
+
 FROM trivy-${TARGETARCH} AS scan
 RUN tar -xzf /tmp/trivy.tgz -C /usr/local/bin trivy && rm /tmp/trivy.tgz && trivy --version
 COPY --from=osv /usr/local/bin/osv-scanner /usr/local/bin/osv-scanner

@@ -117,3 +117,9 @@ target "scan" {
   target   = "scan"
   tags     = [image("scan")]
 }
+
+target "tofu" {
+  inherits = ["_common"]
+  target   = "tofu"
+  tags     = [image("tofu")]
+}

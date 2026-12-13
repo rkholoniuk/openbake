@@ -19,10 +19,11 @@ container**, so nothing else has to be installed (section 6.8). Phase 1 has no c
 server, no UI and no custom Terraform provider. It grows out of an earlier spike
 which proved per-role image layers.
 
-### Current image launcher behavior
+### Current image and workspace behavior
 
-The interim Docker launchers prompt for a password or accept `PASSWORD` from the process
-environment. The data image runs an unprivileged nginx basic-auth proxy on ports 3000 and
+Workspaces start with `make up` (section 6.4, as built in T7); the interim `make run-*` launchers
+are gone. `make up` uses locally built images until T9 publishes signed ones, and runs OpenTofu
+from a `ws-tofu` tool image until the runner exists (T9/T10). The data image runs an unprivileged nginx basic-auth proxy on ports 3000 and
 8501 and binds both application backends to container loopback. Its per-user PostgreSQL
 cluster uses a private Unix socket and peer authentication, including for existing data
 volumes. Builds ship plain Neovim until the locked plugin layout in section 6 is available.
@@ -65,7 +66,7 @@ one-role change about 45 s on a 2-vCPU sandbox. Missing:
 | # | Goal | Measured by |
 |---|---|---|
 | G1 | Build 4 images from profiles (`minimal`, `devbox`, `data`, `agent`), amd64 and arm64 | `make image` + `make smoke` in CI on both architectures |
-| G2 | Start, stop, delete a workspace; home data survives stop **and** an image update | `tofu test` (section 6.7) |
+| G2 | Start, stop, delete a workspace; home data survives stop **and** an image update | `make test-template` and `make test-workspace` (section 6.7) |
 | G3 | The same template works on a remote Docker host | CI job with `DOCKER_HOST=ssh://` |
 | G4 | Set up this machine or a remote Ubuntu 24.04 server; second run reports 0 changes; the operator keeps SSH access | `host.yml` jobs |
 | G5 | Images and the runner are pinned, scanned, signed and rebuilt weekly; signatures are verified before use | `images.yml`, `rescan.yml`, `make` verification (6.8) |
@@ -160,12 +161,13 @@ openbake/
 │   └── inventories/  local/  test/  example/   # real ones (production/…) are git-ignored
 ├── images/  Dockerfile  docker-bake.hcl  smoke.sh
 ├── templates/docker/  versions.tf  main.tf  variables.tf  outputs.tf  .terraform.lock.hcl
-│                       README.md  tests/docker.tftest.hcl
+│                       README.md  tests/template.tftest.hcl  tests/profiles/
 ├── custom/roles/            # users' roles for `make custom`
 ├── runner/  Dockerfile  ws-runner-init
 ├── security/  trivy.yaml  ignore.yaml  check-ignores.py  ratchet.py
 ├── scripts/  check-pins.py  update-checksums.py  profiles-consistency.py  docker-endpoint.sh
-├── tests/  idempotence.sh  secrets-sentinel.sh  roles/sentinel_leak/
+│             workspace.sh   # up stop down ls shell password
+├── tests/  idempotence.sh  secrets-sentinel.sh  workspace.sh  roles/sentinel_leak/
 ├── docs/  design/  roles.md  security.md
 └── .github/workflows/  ci.yml  host.yml  images.yml  rescan.yml  checksums.yml
 ```
@@ -325,7 +327,9 @@ example and is exempt.
 
 **Runtime contract** (every image):
 1. `tini -- ws-init <command>`. `ws-init` seeds an empty home from `/etc/skel` once, loads the env
-   file (6.5), changes into `~/workspace`, then execs the command.
+   file (6.5), sets `WS_WORKSPACE` to the checkout recorded by `make up REPO=` (else
+   `~/workspace`), changes into it, then execs the command. code-server opens `WS_WORKSPACE`;
+   `make shell` runs `ws-init bash -l` for the same start.
 2. Runs as `user` (uid 1000), home `/home/user`. The `minimal` stage sets `USER user`.
 3. The template sets `tty = true` and `stdin_open = true`, so `bash -l` images stay up.
 4. No Ansible, package installs or downloads at start.
@@ -348,6 +352,9 @@ for tests only. `.terraform.lock.hcl` is committed.
 | `state_id` | required | UUID of this state directory |
 | `profiles_dir` | `${path.module}/../../ansible/profiles` | profiles read with `yamldecode(file(...))`; only `workspace.ports` and `targets` are used |
 
+The `env` check is a variable validation in the template (so `tofu test` covers it), not a
+Makefile check. The container also gets `restart = "unless-stopped"`.
+
 **Resources:**
 - `docker_volume.home`: no `count`, `lifecycle { ignore_changes = all }`.
 - `docker_container.ws`: `count = var.running ? 1 : 0`, no `command` (so the image `CMD` runs),
@@ -368,13 +375,50 @@ for tests only. `.terraform.lock.hcl` is committed.
 
 | Target | Behaviour |
 |---|---|
-| `make up PROFILE= [NAME=] [IMAGE=] [VERIFY=0]` | 1. Image: `IMAGE`, else `ws-<p>:local` if present, else `ghcr.io/rkh0x7ea/openbake/ws-<p>:ubuntu-24.04` (pulled). 2. Verifies the pulled image's signature (6.8) unless `VERIFY=0` or a `:local` image. 3. Ensures the env file (6.5). 4. Conflict check: refuses if a container **or volume** named for this workspace carries a different `ws.state-id`, naming both state directories. 5. `tofu apply -var running=true …` |
+| `make up PROFILE= [NAME=] [IMAGE=] [VERIFY=0] [REPO= [DIR=]] [BIND=] [WS_ENV=]` | 1. Image: `IMAGE`, else `ws-<p>:local` if present, else `ghcr.io/rkh0x7ea/openbake/ws-<p>:ubuntu-24.04` (pulled). 2. Verifies the pulled image's signature (6.8) unless `VERIFY=0` or a `:local` image. 3. Ensures the env file (6.5). 4. Conflict check: refuses if a container **or volume** named for this workspace carries a different `ws.state-id` (or none), naming the other state directory when it is found. 5. `tofu apply -var running=true …` with the variables in `workspace.tfvars.json`, kept only if the apply succeeds. 6. With `REPO=`, the repository checkout below. `PROFILE`, `IMAGE`, `BIND` and `WS_ENV` default to the values of the last successful `up` (a profile change resets `IMAGE`), so `make up NAME=x` brings back the same workspace; `WS_ENV` reaches OpenTofu as `TF_VAR_env`, apart from the other variables |
 | `make stop NAME=` | `tofu apply -var running=false` |
 | `make down NAME= [CONFIRM=yes]` | prompts unless `CONFIRM=yes`, then `tofu destroy`; deletes the remote env-file copy |
 | `make ls` | containers and volumes with `ws.managed=true` on the current endpoint, plus state directories |
-| `make shell NAME=` / `make password NAME=` | `docker exec -it ws-<name> bash -l` / print `PASSWORD` from the env file |
+| `make shell NAME=` / `make password NAME=` | `docker exec -it ws-<name> ws-init bash -l` (opens the checkout) / print `PASSWORD` from the env file |
 
-Until T9 publishes images, `make up` works with locally built images (`make image` first).
+Until T9 publishes images, `make up` works with locally built images (`make image` first): steps
+1-2 stop at "build it with `make image`", and `VERIFY` is not implemented yet.
+
+**As built (T7).** `scripts/workspace.sh` implements the targets; the Makefile passes `PROFILE`,
+`NAME`, `IMAGE`, `REPO`, `DIR`, `BIND` and `CONFIRM` to it as `WS_*` variables (none is a secret).
+OpenTofu runs from the `ws-tofu` stage of `images/Dockerfile` (release tarball pinned by version and
+sha256), because OpenTofu stopped supporting direct use of its own images in 1.10; T10 replaces it
+with the runner. The tool container mounts the repository read-only at `/src`, the workspace's
+state directory read-write below it, a provider cache in `.tools/tofu-plugins`, and the Docker
+socket (for macOS VMs and Docker Desktop, `/var/run/docker.sock` inside the VM). It does not
+need the 6.8 same-path mounts: OpenTofu never reads the env file, it only passes
+`env_file_path` to the daemon. For `ssh://` endpoints the Docker provider runs `ssh` in the tool
+container with the caller's `~/.ssh/known_hosts` and `~/.ssh/config` (read-only, through
+`ssh_opts`) and SSH agent (`$SSH_AUTH_SOCK` on Linux, `/run/host-services/ssh-auth.sock` on
+Docker Desktop and OrbStack); key files are not mounted, so the key must be in the agent. On
+native Linux the container gets a passwd entry for the caller's uid, which OpenSSH requires.
+This path is not yet verified by CI (remote template job, T5). On native Linux it runs as the caller (plus the socket's group) so
+`.state/` stays theirs. `make up` prints the shell and password commands, the published URLs,
+the checkout and the env file path. Two workspaces of a profile with ports conflict on the host
+port; per-workspace port offsets are a follow-up (issue #3).
+
+**Repository checkout (`REPO=`, issue #1).** After the container starts, `make up` runs
+`ws-repo clone <url> [<dir>]` (git role) in it as `user`:
+- The checkout is `~/workspace/<dir>`, `<dir>` defaulting to the repository name; it is
+  recorded in `~/.local/state/ws/workdir` (in the home volume), which `ws-init` reads, so the
+  setting survives stop, image changes and state loss. When the recorded checkout changes, the
+  container restarts once so its main process (code-server) opens it.
+- Repeating `make up` with the same URL keeps the checkout untouched (no fetch, no reset): branch,
+  untracked files and uncommitted edits stay. A `<dir>` holding another repository or other files
+  is refused with exit 3 and left untouched; the message suggests `DIR=`.
+- The clone goes to `~/workspace/.<dir>.ws-clone` and is renamed when complete; a leftover from an
+  interrupted clone is removed by the next run. `flock` allows one clone per workspace. When
+  `make up` is interrupted without a terminal (where Ctrl-C would not reach the clone in the
+  container), it stops the clone with `pkill` so the lock is released.
+- URLs: `https://`, `ssh://` or `git@host:path`; credentials in the URL are refused.
+  `GIT_ALLOW_PROTOCOL=https:ssh`, no terminal prompts, `ssh -o BatchMode=yes`.
+- Private HTTPS repositories use a token from the env file (6.5) through `git-credential-ws`.
+  The repository URL is never passed to OpenTofu.
 
 The template takes no secret inputs. `.state/` is checked for env-file values in tests (6.7).
 
@@ -397,18 +441,29 @@ Secret sources in phase 1 are environment variables and local files only. AWS SS
 sops and Kubernetes Secrets come later. The `profile_tasks` callback is not enabled.
 
 **Env file:**
-- **Location:** `~/.config/ws/<host-id>/<name>.env`, mode 0600, on the machine running `make`.
-- **Creation:** `make up` creates it if missing. For profiles with a `code-server` port it writes
-  `PASSWORD=<openssl rand -base64 18>`. Users add API keys.
+- **Location:** `~/.config/ws/<host-id>/<name>.env` on the machine running `make`. The file is
+  mode 0644 in a 0700 directory (`~/.config/ws` and `<host-id>/` are 0700): the container user
+  (uid 1000) reads it through the bind mount and a 0600 file is unreadable to it whenever the
+  caller's uid differs (Linux CI runners, most multi-user hosts). The directory keeps other
+  local users out. `make up` enforces both modes.
+- **Creation:** `make up` creates it if missing, with a commented header and
+  `PASSWORD=<24 random alphanumerics>` for every profile (the data image's dashboards need it as
+  well as code-server). Users add API keys and Git tokens.
 - **Format:** only lines matching `^[A-Z_][A-Z0-9_]*=.*$`. Other lines are ignored, and values are
   never evaluated by a shell.
 - **Local endpoint:** `env_file_path` is the file's absolute path on this machine.
 - **Remote `ssh://` endpoint:** `make up` resolves the remote home with
-  `ssh <host> 'printf %s "$HOME"'`, runs `mkdir -p -m 700` on
-  `<remote_home>/.config/ws/<host-id>/`, and copies the file there with `install -m 600`. It
-  passes that remote absolute path as `env_file_path`. `make down` removes the copy.
+  `ssh <host> 'printf %s "$HOME"'`, creates `<remote_home>/.config/ws/<host-id>/` with mode 0700,
+  and copies the file there (mode 0644, same reason as above). It passes that remote absolute path
+  as `env_file_path`. `make down` removes the copy.
 - **Inside the container:** `ws-init` exports the variables for the main command.
-  `/etc/profile.d/ws-env.sh` uses the same parser, so `bash -l` shells (`make shell`) get them.
+  `/etc/profile.d/ws-env.sh` uses the same parser (`/usr/local/lib/ws/env.sh`, base role), so
+  `bash -l` shells (`make shell`) get them. The parser skips keys that would break the shell
+  (`HOME`, `PATH`, `LD_*`, …). Changes apply when the container restarts.
+- **Git tokens:** in images (`ws_target=image` only) the git role sets `credential.helper = ws` system-wide. `git-credential-ws`
+  answers `get` for HTTPS only: `GH_TOKEN`/`GITHUB_TOKEN` for `github.com`, `GIT_TOKEN` for the
+  exact host in `GIT_TOKEN_HOST` (user `GIT_TOKEN_USER`, default `oauth2`), read from the process
+  environment (which wins) or the env file. It stores nothing, so the token never reaches `.git/config`.
 
 **Images:** build-time tokens only through `docker buildx --secret`. API keys are never baked in.
 
@@ -487,7 +542,8 @@ an issue titled `[rescan] ws-<p> <ID>` unless an open issue with that title alre
 | Role idempotence | `tests/idempotence.sh <role>` builds the Dockerfile `ansible` stage and mounts the repo. It applies the role's prerequisite chain (from `profiles-consistency.py`) and then the role twice with `ws_target=image`; the second run's recap must show `changed=0`. Image-capable roles only; changed roles come from `git diff --name-only origin/main` | `ci.yml` |
 | Target refusals | host-only roles fail with `ws_target=image`; `postgres`/`data_sample` fail with `host`; `make host PROFILE=data` fails; `make up PROFILE=workstation` fails the precondition; `firewall_allow: [{port: "x"}]` fails argument_specs | `ci.yml` |
 | Images | `make image` + `make smoke` per changed profile on amd64 and arm64; `make custom FROM=devbox ROLES=hello_custom` + smoke | `ci.yml` |
-| Template | `tofu test`:<br>1. `up`; the container runs; port 13337 answers on `127.0.0.1`, not `0.0.0.0`.<br>2. Write a file to home; `stop`; the volume still exists.<br>3. `up` again; the file is still there.<br>4. Change `image_id` (rebuild with a label change); `up`; the container is recreated and the file is still there.<br>5. `.state/` contains no env-file value.<br>6. Conflict: a second state directory for the same name is refused, both with a container and with only a volume left.<br>7. `down`; the volume is gone | `ci.yml` |
+| Template | `make test-template`: `tofu fmt -check`, `tofu validate` and `tofu test` with a mocked Docker provider (`templates/docker/tests/template.tftest.hcl`): names, image ID, loopback ports, env-file mount, labels, `running = false`, profile ports, refused secret-looking `env` keys, refused host-only profiles | `ci.yml` (lint job) |
+| Workspace lifecycle | `make test-workspace` (`tests/workspace.sh`) drives the real `make` targets against the runner's daemon, because `tofu test` can't write into a container or rebuild an image:<br>1. `up REPO=`; the container runs; port 13337 answers on `127.0.0.1`, not `0.0.0.0`; shells open the checkout.<br>2. Edit the checkout (branch, untracked file, change); repeat `up REPO=`; `stop`; the volume still exists.<br>3. `up` again; the edits are still there.<br>4. Change `image_id` (a label change); `up`; the container is recreated and the edits are still there.<br>5. A sentinel in the env file reaches login shells, `ws-init` and the credential helper, but not `.state/`, the container config, git config or `make` output.<br>6. A conflicting `DIR=` and a URL with credentials are refused; a leftover interrupted clone is retried.<br>7. Conflict: a second state directory for the same name is refused, both with a container and with only a volume left.<br>8. `down` without `CONFIRM=yes` is refused in a non-interactive shell; `down CONFIRM=yes` removes volume and state | `ci.yml` (images job, devbox) |
 | Remote template | `up`/`down` with `DOCKER_HOST=ssh://runner@<runner VM address>` | `host.yml` |
 | Host profiles | one fresh job per profile; Docker steps first; `make host` twice (second `changed=0`); checks per the matrix below | `host.yml` |
 | Host over SSH | `hardened-server` with `INVENTORY=` pointing at the runner VM over SSH | `host.yml` |
@@ -569,7 +625,7 @@ image, which the anchors above cover. `NATIVE=1` avoids the runner entirely.
 | SSH lockout from `hardening` | operator or other accounts lose access | preflight (key for `ws_user`; every keyed account in `hardening_ssh_groups` or explicitly listed); `sshd -t`; fresh-login check; README: keep a console open on first run |
 | ufw doesn't filter Docker-published ports | containers on `0.0.0.0` reachable | `127.0.0.1` default; `DOCKER-USER` rules when Docker is present |
 | `.state/` lost | orphaned containers and volumes | labels + `make ls`; conflict check stops a new state taking over an old volume; manual cleanup documented |
-| Remote env-file copy | secrets on the remote host while the workspace exists | 0600, removed by `make down`; remote hosts assumed single-user in phase 1 |
+| Remote env-file copy | secrets on the remote host while the workspace exists | 0644 in a 0700 directory (6.5), removed by `make down`; remote hosts assumed single-user in phase 1 |
 | `dotfiles` runs third-party code | arbitrary code as the user | host-only; URL validated; pin `dotfiles_ref` |
 | Runner mounts the Docker socket | a compromised runner could control Docker | digest pin, independent cosign verification, `NATIVE=1` |
 | Local `make host` needs SSH to the same machine | extra setup on laptops | documented; `NATIVE=1` |
@@ -667,6 +723,7 @@ fallback for.
 | 2026-11-15 | The `os` stage runs `apt-get upgrade`, so a from-scratch build (`make refresh`, weekly) also patches packages inherited from `ubuntu:24.04`; Neovim checksums are keyed by version and unknown versions fail (review of PRs #4/#5) | design, from EGM + Codex review |
 | 2026-11-15 | Weekly patching before v0.2: `make refresh` (`--pull --no-cache`, then smoke, check, scan) and a weekly CI run that opens one issue on failure; publishing, signing and nightly rescans stay in v0.2 | owner |
 | 2026-11-15 | Roles use probe-then-act: the BuildKit download cache is never state; manifests are written with `copy` content; no `changed_when: true`. `make check` blocks for all images (first part of M4) | design, from CI check-mode results |
+| 2026-12-11 | T7 as built, with issue #1: `make up REPO=` clones once into `~/workspace/<repo>` (`DIR=`), kept untouched on repeat, conflicts refused, interrupted clones retried; private HTTPS repositories use a token in the env file through `git-credential-ws`; OpenTofu runs from a pinned `ws-tofu` stage until the runner; env file 0644 in a 0700 directory; `PASSWORD` for every profile; lifecycle tested by `tests/workspace.sh` beside a mocked `tofu test`; the remote template job waits for T5 | owner (scope, checkout location, token path, OpenTofu in a container); design (tool image built from the release tarball, since OpenTofu no longer supports using its own images directly) |
 | 2026-11-14 | `make ping`: ping + connectivity report (DNS, HTTPS to download sources, IPv4/IPv6) before host runs | owner |
 | 2026-11-14 | Tool split (6.0): OpenTofu provisions, Ansible configures; inventories generated from OpenTofu outputs; remote Kubernetes via Ansible-installed RKE2 + Rancher | owner |
 | 2026-11-14 | Testing: lint (yamllint, ansible-lint, syntax check, actionlint, shellcheck), `--check` replay on built images, Trivy gate; CI is a thin wrapper over `make ci` | owner |
@@ -684,7 +741,7 @@ Each task ends with its check green; checks marked *(manual)* are recorded in th
 | T4 | Spike roles host-safe and idempotent | Modify `base` (host branch, target assert, `ws-env.sh`), `ws-init` (strict env loading; `cd ~/workspace`), `neovim` (read-only layout, spike first), `code_server` (bind per target, host password file), `agents` (`npm ci`, links), `runtimes`, `data_sample`, `git`, `postgres`: target asserts and real change conditions. Modify `images/smoke.sh`. Create `tests/idempotence.sh` and add it to `ci.yml` | `idempotence.sh` passes for every image-capable role; smoke passes; *(manual)* a home created by the old image sees new plugins after an image update | 2.5 |
 | T5 | Host path (native) | Create `bootstrap.sh`, `ansible/inventories/{local,test,example}/`; Makefile `host` with `NATIVE=1`; `.github/workflows/host.yml` jobs for `devbox` and `agent` | `host.yml` jobs pass per the matrix (6.7) | 1 |
 | T6 | New host roles and host profiles | Create roles `dotfiles`, `firewall`, `hardening`, `auto_updates` (target asserts, `meta/argument_specs.yml`); argument specs for the other 9 roles; profiles `workstation`, `hardened-server`; `host.yml` jobs for both and the over-SSH job; target-refusal tests in `ci.yml` | `host.yml` matrix passes; refusal tests pass | 2 |
-| T7 | Docker template and workspace commands (native) | Create `templates/docker/*`, `scripts/docker-endpoint.sh`; Makefile `up stop down ls shell password` with `NATIVE=1`; remove `run-*`; `tofu test` in `ci.yml`; remote template job in `host.yml` | `tofu test` (all 7 steps) and the remote job pass | 2.5 |
+| T7 | Docker template and workspace commands | Create `templates/docker/*`, `scripts/docker-endpoint.sh`, `scripts/workspace.sh`, `tests/workspace.sh`, the `tofu` tool stage; Makefile `up stop down ls shell password test-template test-workspace`; remove `run-*`; both tests in `ci.yml`; `REPO=` (issue #1). *Done except the remote template job, which waits for `host.yml` (T5); `NATIVE=1` waits for `bootstrap.sh` (T5)* | `make test-template` and `make test-workspace` pass; *(later)* the remote job | 2.5 |
 | T8 | Secrets and lint | Modify `ansible/ansible.cfg` (6.5). Create `ansible/lint/ws_secret_no_log.py`, `.ansible-lint`, `.yamllint`, `.gitleaks.toml`, `tests/secrets-sentinel.sh`, `tests/roles/sentinel_leak/`; wire into `ci.yml` and `host.yml` | sentinel passes; negative control detected; lint passes | 1.5 |
 | T9 | Supply chain, including the runner image | Create `runner/Dockerfile`, `runner/ws-runner-init`, bake target `runner`; `.github/workflows/images.yml`, `rescan.yml`, `security/*`; runner and cosign digests into `versions.yml` | a deliberately old base with a known fixable CRITICAL fails; the current base passes; `cosign verify` passes on `:edge` for all 5 images; a re-scan creates exactly one issue for a seeded finding | 2.5 |
 | T10 | Runner as the default path | Makefile wrapper with the 6.8 mounts, network and uid handling; independent cosign verification of the runner and pulled images; local `make host` over SSH; switch CI jobs to the runner, keep one `NATIVE=1` job | all CI jobs pass through the runner; the `NATIVE=1` job passes; a runner digest that fails verification is refused | 1.5 |
