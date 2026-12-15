@@ -56,3 +56,5 @@ ansible/inventories/*
 # Python bytecode
 __pycache__/
 *.pyc
+# Impeccable local cache (absolute paths, per session)
+.impeccable/hook.cache.json
