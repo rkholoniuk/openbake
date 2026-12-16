@@ -1,0 +1,526 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-15T00:00:00Z",
+  "title": "Design System: OpenBake",
+  "extensions": {
+    "colorMeta": {
+      "ink": {
+        "role": "primary",
+        "displayName": "Print Ink",
+        "canonical": "#121212",
+        "tonalRamp": [
+          "#040404",
+          "#070707",
+          "#0b0b0b",
+          "#0e0e0e",
+          "#414141",
+          "#7d7d7d",
+          "#b8b8b8",
+          "#e7e7e7"
+        ]
+      },
+      "amber": {
+        "role": "secondary",
+        "displayName": "Edge-Code Amber",
+        "canonical": "#f2a900",
+        "tonalRamp": [
+          "#302200",
+          "#614400",
+          "#916500",
+          "#c28700",
+          "#f5ba33",
+          "#f8d073",
+          "#fbe5b2",
+          "#fef6e6"
+        ]
+      },
+      "amber-ink": {
+        "role": "secondary",
+        "displayName": "Darkroom Amber",
+        "canonical": "#8a5f00",
+        "tonalRamp": [
+          "#1c1300",
+          "#372600",
+          "#533900",
+          "#6e4c00",
+          "#a17f33",
+          "#bfa773",
+          "#dccfb2",
+          "#f3efe6"
+        ]
+      },
+      "amber-wash": {
+        "role": "secondary",
+        "displayName": "Amber Wash",
+        "canonical": "#fff8e6",
+        "tonalRamp": [
+          "#33322e",
+          "#66635c",
+          "#99958a",
+          "#ccc6b8",
+          "#f3dfa6",
+          "#fff8e6",
+          "#fffbf1",
+          "#fffefc"
+        ]
+      },
+      "pencil": {
+        "role": "tertiary",
+        "displayName": "Grease-Pencil Red",
+        "canonical": "#d7261e",
+        "tonalRamp": [
+          "#2b0806",
+          "#560f0c",
+          "#811712",
+          "#ac1e18",
+          "#df514b",
+          "#e98883",
+          "#f3bebc",
+          "#fbe9e8"
+        ]
+      },
+      "fix-green": {
+        "role": "tertiary",
+        "displayName": "Fix Green",
+        "canonical": "#2f7d4f",
+        "tonalRamp": [
+          "#091910",
+          "#133220",
+          "#1c4b2f",
+          "#26643f",
+          "#599772",
+          "#8db89e",
+          "#c1d8ca",
+          "#eaf2ed"
+        ]
+      },
+      "sheet": {
+        "role": "neutral",
+        "displayName": "Contact Sheet",
+        "canonical": "#f6f6f2",
+        "tonalRamp": [
+          "#313130",
+          "#626261",
+          "#949491",
+          "#c5c5c2",
+          "#f8f8f5",
+          "#fafaf8",
+          "#fcfcfb",
+          "#fefefe"
+        ]
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#333333",
+          "#666666",
+          "#999999",
+          "#cccccc",
+          "#e6e6e6",
+          "#f2f2f2",
+          "#fafafa",
+          "#ffffff"
+        ]
+      },
+      "rebate": {
+        "role": "neutral",
+        "displayName": "Film Rebate",
+        "canonical": "#121212",
+        "tonalRamp": [
+          "#040404",
+          "#070707",
+          "#0b0b0b",
+          "#0e0e0e",
+          "#414141",
+          "#7d7d7d",
+          "#b8b8b8",
+          "#e7e7e7"
+        ]
+      },
+      "rebate-raised": {
+        "role": "neutral",
+        "displayName": "Raised Rebate",
+        "canonical": "#232321",
+        "tonalRamp": [
+          "#070707",
+          "#0e0e0d",
+          "#151514",
+          "#1c1c1a",
+          "#4f4f4d",
+          "#868685",
+          "#bdbdbc",
+          "#e9e9e9"
+        ]
+      },
+      "ink-soft": {
+        "role": "neutral",
+        "displayName": "Soft Ink",
+        "canonical": "#3d3d39",
+        "tonalRamp": [
+          "#0c0c0b",
+          "#181817",
+          "#252522",
+          "#31312e",
+          "#646461",
+          "#949492",
+          "#c5c5c4",
+          "#ececeb"
+        ]
+      },
+      "mute": {
+        "role": "neutral",
+        "displayName": "Mute",
+        "canonical": "#6b6b65",
+        "tonalRamp": [
+          "#151514",
+          "#2b2b28",
+          "#40403d",
+          "#565651",
+          "#898984",
+          "#aeaeaa",
+          "#d3d3d1",
+          "#f0f0f0"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#e1e1da",
+        "tonalRamp": [
+          "#2d2d2c",
+          "#5a5a57",
+          "#878783",
+          "#b4b4ae",
+          "#e7e7e1",
+          "#eeeeeb",
+          "#f6f6f4",
+          "#fcfcfb"
+        ]
+      },
+      "line-strong": {
+        "role": "neutral",
+        "displayName": "Rule",
+        "canonical": "#cfcfc7",
+        "tonalRamp": [
+          "#292928",
+          "#535350",
+          "#7c7c77",
+          "#a6a69f",
+          "#d9d9d2",
+          "#e5e5e0",
+          "#f1f1ee",
+          "#fafaf9"
+        ]
+      },
+      "idle": {
+        "role": "neutral",
+        "displayName": "Idle",
+        "canonical": "#9a9a93",
+        "tonalRamp": [
+          "#1f1f1d",
+          "#3e3e3b",
+          "#5c5c58",
+          "#7b7b76",
+          "#aeaea9",
+          "#c7c7c4",
+          "#e1e1df",
+          "#f5f5f4"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Page titles with inline meta or edge code."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Panel titles."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Workspace, server and template names in frame rows."
+      },
+      "nav": {
+        "displayName": "Nav",
+        "purpose": "Rail nav, tabs and crumbs on Archivo's narrow width."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "All running text; tabular numerals on."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Uppercase column headers for frame, list and mini tables only."
+      },
+      "group-label": {
+        "displayName": "Group Label",
+        "purpose": "Rail nav group names (Setup, Admin) and tool groups in a run's step log."
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "Commands, paths, digests, image refs, ports, sizes, durations."
+      },
+      "edge-code": {
+        "displayName": "Edge Code",
+        "purpose": "Frame IDs and zero-padded counts, in amber or amber-ink."
+      }
+    },
+    "shadows": [
+      {
+        "name": "menu",
+        "value": "0 12px 32px -8px rgba(18,18,18,.25), 0 2px 6px rgba(18,18,18,.08)",
+        "purpose": "Split-button dropdown menus."
+      },
+      {
+        "name": "toast",
+        "value": "0 10px 30px -10px rgba(0,0,0,.4)",
+        "purpose": "Ink toasts, bottom right."
+      },
+      {
+        "name": "focus-halo",
+        "value": "0 0 0 3px rgba(18,18,18,.08)",
+        "purpose": "Focused inputs."
+      },
+      {
+        "name": "error-halo",
+        "value": "0 0 0 3px rgba(215,38,30,.1)",
+        "purpose": "Invalid inputs."
+      },
+      {
+        "name": "selected-card",
+        "value": "inset 0 0 0 1px #121212",
+        "purpose": "Selected profile card double ink border."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out-expo",
+        "value": "cubic-bezier(.16,1,.3,1)",
+        "purpose": "Menus, pencil ring draw, toasts, disclosure chevrons."
+      },
+      {
+        "name": "pencil-draw",
+        "value": "0.8s clip-path reveal, left to right",
+        "purpose": "Grease-pencil ring appearing around a row or alert."
+      },
+      {
+        "name": "menu-in",
+        "value": "0.16s opacity + translateY(-4px)",
+        "purpose": "Split-button menu open."
+      },
+      {
+        "name": "pulse",
+        "value": "1.4s ease-in-out infinite, opacity to .35",
+        "purpose": "Amber in-progress status dots."
+      },
+      {
+        "name": "crawl",
+        "value": "1s linear infinite stripe offset",
+        "purpose": "Live step segment in timing bars."
+      },
+      {
+        "name": "state-change",
+        "value": "0.15s background/border/transform",
+        "purpose": "Buttons and inputs."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "all animation and transition off",
+        "purpose": "prefers-reduced-motion: reduce."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "stack-side-column",
+        "value": "1100px"
+      },
+      {
+        "name": "rail-to-top-bar",
+        "value": "780px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Ink-solid default action; the action color of the system.",
+      "html": "<button class=\"ds-btn\">New workspace</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;gap:8px;height:38px;padding:0 16px;border-radius:6px;border:1px solid #121212;background:#121212;color:#fff;font:600 14px 'Archivo',system-ui,sans-serif;cursor:pointer;transition:background .15s,border-color .15s,transform .15s}.ds-btn:hover{background:#2b2b29}.ds-btn:active{transform:translateY(1px)}.ds-btn:focus-visible{outline:2px solid #121212;outline-offset:2px}"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Secondary action with a rule border; turns ink-bordered paper on hover.",
+      "html": "<button class=\"ds-btn-ghost\">From template</button>",
+      "css": ".ds-btn-ghost{display:inline-flex;align-items:center;gap:8px;height:38px;padding:0 16px;border-radius:6px;border:1px solid #cfcfc7;background:transparent;color:#121212;font:600 14px 'Archivo',system-ui,sans-serif;cursor:pointer;transition:background .15s,border-color .15s}.ds-btn-ghost:hover{border-color:#121212;background:#fff}.ds-btn-ghost:focus-visible{outline:2px solid #121212;outline-offset:2px}"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Pencil-red destructive confirm; disabled until the name is typed.",
+      "html": "<button class=\"ds-btn-danger\">Delete</button>",
+      "css": ".ds-btn-danger{display:inline-flex;align-items:center;height:38px;padding:0 16px;border-radius:6px;border:1px solid #d7261e;background:#d7261e;color:#fff;font:600 14px 'Archivo',system-ui,sans-serif;cursor:pointer;transition:background .15s}.ds-btn-danger:hover{background:#b81f18}.ds-btn-danger:focus-visible{outline:2px solid #121212;outline-offset:2px}"
+    },
+    {
+      "name": "Split Button",
+      "kind": "button",
+      "refersTo": "button-small",
+      "description": "State-dependent row action: default action plus a chevron that opens the rest.",
+      "html": "<div class=\"ds-split\"><button class=\"ds-split-main\">Open IDE</button><button class=\"ds-split-caret\" aria-label=\"More actions\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M6 9l6 6 6-6\"/></svg></button></div>",
+      "css": ".ds-split{display:inline-flex}.ds-split button{display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 12px;border:1px solid #121212;background:#121212;color:#fff;font:600 13px 'Archivo',system-ui,sans-serif;cursor:pointer;transition:background .15s}.ds-split button:hover{background:#2b2b29}.ds-split button:focus-visible{outline:2px solid #121212;outline-offset:2px}.ds-split-main{border-radius:6px 0 0 6px}.ds-split-caret{border-radius:0 6px 6px 0;padding:0 8px!important;border-left-color:#3a3a37!important}"
+    },
+    {
+      "name": "Text Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Paper field with rule border; ink border and soft halo on focus.",
+      "html": "<input class=\"ds-in\" placeholder=\"github.com/acme/api-server\">",
+      "css": ".ds-in{height:40px;padding:0 12px;border:1px solid #cfcfc7;border-radius:6px;background:#fff;color:#121212;font:400 14px 'Archivo',system-ui,sans-serif;width:280px;transition:border-color .15s,box-shadow .15s}.ds-in::placeholder{color:#8f8f88}.ds-in:hover{border-color:#3d3d39}.ds-in:focus{outline:none;border-color:#121212;box-shadow:0 0 0 3px rgba(18,18,18,.08)}"
+    },
+    {
+      "name": "Copy Field",
+      "kind": "input",
+      "refersTo": "tag",
+      "description": "Mono command on the sheet with a joined Copy button.",
+      "html": "<div class=\"ds-copy\"><code>make shell NAME=api-server</code><button>Copy</button></div>",
+      "css": ".ds-copy{display:flex;align-items:center;border:1px solid #cfcfc7;border-radius:6px;background:#f6f6f2;overflow:hidden;width:320px}.ds-copy code{flex:1;padding:10px 12px;font:400 12.5px 'JetBrains Mono',ui-monospace,monospace;white-space:nowrap}.ds-copy button{align-self:stretch;padding:0 12px;border:0;border-left:1px solid #cfcfc7;background:none;font:600 13px 'Archivo',system-ui,sans-serif;color:#3d3d39;cursor:pointer}.ds-copy button:hover{background:#fff;color:#121212}.ds-copy button:focus-visible{outline:2px solid #121212;outline-offset:-2px}"
+    },
+    {
+      "name": "Rail Navigation",
+      "kind": "nav",
+      "refersTo": "rail",
+      "description": "Black sprocket rail with grouped nav, amber mono counts and a red 'need you' count.",
+      "html": "<nav class=\"ds-rail\"><a aria-current=\"page\">Workspaces<span>08</span></a><a>Runs<span class=\"attn\">1 need you</span></a><span class=\"ds-g\">Setup</span><a>Templates<span>06</span></a><a>Inventories<span>05</span></a><span class=\"ds-g\">Admin</span><a>Agents<span>02</span></a></nav>",
+      "css": ".ds-rail{position:relative;width:232px;background:#121212;padding:16px 0;display:flex;flex-direction:column}.ds-rail::before,.ds-rail::after{content:'';position:absolute;top:0;bottom:0;width:9px;background:repeating-linear-gradient(#121212 0 10px,#2c2c2a 10px 21px);border-radius:2px}.ds-rail::before{left:7px}.ds-rail::after{right:7px}.ds-rail a{display:flex;align-items:center;gap:12px;padding:8px 30px;color:#bdbdb6;font:600 15px 'Archivo',system-ui,sans-serif;font-stretch:80%;cursor:pointer;transition:background .2s,color .2s}.ds-rail a:hover{color:#fff;background:#1c1c1b}.ds-rail a[aria-current=page]{color:#fff;background:#232321}.ds-rail a span{margin-left:auto;font:500 12px 'JetBrains Mono',ui-monospace,monospace;color:#f2a900;white-space:nowrap}.ds-rail a span.attn{color:#ff8a80;font-family:'Archivo',system-ui,sans-serif;font-weight:600}.ds-g{display:block;padding:18px 30px 6px;font:600 11px 'Archivo',system-ui,sans-serif;font-stretch:85%;letter-spacing:.08em;text-transform:uppercase;color:#77776f}"
+    },
+    {
+      "name": "Tabs",
+      "kind": "nav",
+      "refersTo": "tag",
+      "description": "Narrow semibold tabs on a rule baseline with amber-ink mono counts.",
+      "html": "<div class=\"ds-tabs\"><button aria-selected=\"true\">Yours<span>05</span></button><button aria-selected=\"false\">Team<span>03</span></button></div>",
+      "css": ".ds-tabs{display:flex;gap:26px;border-bottom:1px solid #cfcfc7}.ds-tabs button{padding:10px 0;border:0;background:none;border-bottom:2px solid transparent;margin-bottom:-1px;font:600 15px 'Archivo',system-ui,sans-serif;font-stretch:85%;color:#6b6b65;cursor:pointer}.ds-tabs button:hover{color:#121212}.ds-tabs button[aria-selected=true]{color:#121212;border-bottom-color:#121212}.ds-tabs span{font:500 12px 'JetBrains Mono',monospace;margin-left:6px;color:#8a5f00}.ds-tabs button:focus-visible{outline:2px solid #121212;outline-offset:2px}"
+    },
+    {
+      "name": "Frame Row with Pencil Ring",
+      "kind": "custom",
+      "refersTo": "timing-bar",
+      "description": "Signature: a frame that needs attention, circled in grease pencil, with state, why line and timing bar.",
+      "html": "<div class=\"ds-frame\"><span class=\"ds-fr\">02A</span><div><b>agent-sandbox</b><small>~/workspace/agents</small></div><div class=\"ds-st\"><i></i>Clone failed<em>Private repo: needs a token.</em></div><div><div class=\"ds-tbar\"><i style=\"width:8px\"></i><i style=\"width:4px\"></i><i style=\"width:8px\"></i><i class=\"f\" style=\"width:10px\"></i></div><small>last run · 12s</small></div><svg class=\"ds-ring\" viewBox=\"0 0 1000 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><path d=\"M60 7 C330 1 690 3 972 11 C996 16 997 84 970 92 C700 100 300 98 30 92 C5 87 3 16 34 9 C58 4 96 4 140 6\"/></svg></div>",
+      "css": ".ds-frame{position:relative;display:grid;grid-template-columns:56px 1fr 1fr 170px;gap:12px;align-items:center;padding:15px 12px;width:640px;background:#f6f6f2;font:400 14px/1.45 'Archivo',system-ui,sans-serif;color:#121212;border-top:1px solid #e1e1da}.ds-frame:hover{background:#fbfbf9}.ds-fr{font:500 12px 'JetBrains Mono',monospace;color:#8a5f00}.ds-frame b{font-weight:650;font-size:15px;display:block}.ds-frame small{display:block;font:400 12px 'JetBrains Mono',monospace;color:#6b6b65;margin-top:3px}.ds-st{color:#d7261e;font-weight:550}.ds-st i{display:inline-block;width:8px;height:8px;border-radius:50%;background:#d7261e;margin-right:8px}.ds-st em{display:block;font-style:normal;font-weight:400;font-size:13px;margin-top:4px}.ds-tbar{display:flex;gap:1px;height:6px;width:150px;background:#e1e1da;border-radius:1px;overflow:hidden}.ds-tbar i{background:#121212}.ds-tbar i.f{background:#d7261e}.ds-ring{position:absolute;left:-10px;top:-6px;width:calc(100% + 20px);height:calc(100% + 12px);overflow:visible;pointer-events:none;animation:ds-draw .8s cubic-bezier(.16,1,.3,1) both}.ds-ring path{fill:none;stroke:#d7261e;stroke-width:2.6;stroke-linecap:round;vector-effect:non-scaling-stroke}@keyframes ds-draw{from{clip-path:inset(-10px 100% -10px -10px)}to{clip-path:inset(-10px -10px -10px -10px)}}@media (prefers-reduced-motion:reduce){.ds-ring{animation:none}}"
+    },
+    {
+      "name": "Panel",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "Paper on sheet with a hairline; never nested, never shadowed.",
+      "html": "<section class=\"ds-panel\"><h2>Details<span>Ready</span></h2><dl><dt>Frame</dt><dd>01A</dd><dt>Image</dt><dd>ws-devbox@sha256:3f1c…a9</dd></dl></section>",
+      "css": ".ds-panel{background:#fff;border:1px solid #e1e1da;border-radius:6px;padding:22px 24px;width:380px;font:400 14px/1.45 'Archivo',system-ui,sans-serif;color:#121212}.ds-panel h2{display:flex;font-size:17px;font-weight:700;letter-spacing:-.01em;margin:0 0 14px}.ds-panel h2 span{margin-left:auto;font:500 13px 'Archivo',sans-serif;color:#6b6b65}.ds-panel dl{display:grid;grid-template-columns:96px 1fr;gap:10px 16px;margin:0}.ds-panel dt{color:#6b6b65}.ds-panel dd{margin:0;font:400 12.5px 'JetBrains Mono',monospace}"
+    },
+    {
+      "name": "Approval Gate",
+      "kind": "custom",
+      "refersTo": "approval-gate",
+      "description": "A run stopped at a gate: ringed sheet inset with red heading, diff summary, diff and approve/reject actions.",
+      "html": "<div class=\"ds-gate\"><h3><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M5 4v16M19 4v16M5 9h14M5 15h14\"/></svg>Approve the OpenTofu plan</h3><div class=\"ds-diffsum\"><div><b class=\"add\">+1</b> to add</div><div><b>0</b> to change</div><div><b>0</b> to destroy</div></div><pre class=\"ds-diff\"><span class=\"ad\">+ hcloud_server.web[2]</span>\n    name        = \"web-3\"\n    server_type = \"cx32\"</pre><p class=\"ds-note\">Expires in 58 min, then counts as rejected.</p><div class=\"ds-acts\"><button class=\"ds-b\">Approve and apply</button><button class=\"ds-b ghost\">Reject</button><button class=\"ds-b ghost\">Copy command <span class=\"ds-planned\">planned</span></button></div></div>",
+      "css": ".ds-gate{border:1px solid #cfcfc7;border-radius:6px;padding:16px 18px;background:#f6f6f2;font:400 14px/1.45 'Archivo',system-ui,sans-serif;color:#121212;outline:2.6px solid #d7261e;outline-offset:8px}.ds-gate h3{display:flex;align-items:center;gap:8px;margin:0;font-size:14px;font-weight:700;color:#d7261e}.ds-diffsum{display:flex;gap:24px;margin-top:10px;font-size:13.5px;color:#3d3d39}.ds-diffsum b{font:600 15px 'JetBrains Mono',ui-monospace,monospace;margin-right:4px}.ds-diffsum b.add{color:#2f7d4f}.ds-diff{margin:10px 0 0;background:#fff;border:1px solid #e1e1da;border-radius:6px;padding:10px 12px;font:500 12px/1.7 'JetBrains Mono',ui-monospace,monospace;white-space:pre-wrap}.ds-diff .ad{color:#2f7d4f}.ds-diff .rm{color:#d7261e}.ds-note{font-size:13px;color:#6b6b65;margin:8px 0 0}.ds-acts{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}.ds-b{display:inline-flex;align-items:center;gap:8px;height:38px;padding:0 16px;border-radius:6px;border:1px solid #121212;background:#121212;color:#fff;font:600 14px 'Archivo',system-ui,sans-serif;cursor:pointer;transition:background .15s,border-color .15s}.ds-b:hover{background:#2b2b29}.ds-b.ghost{background:transparent;color:#121212;border-color:#cfcfc7}.ds-b.ghost:hover{border-color:#121212;background:#fff}.ds-b:focus-visible{outline:2px solid #121212;outline-offset:2px}.ds-planned{display:inline-block;padding:1px 6px;border:1px dashed #cfcfc7;border-radius:4px;font:600 11px 'Archivo',system-ui,sans-serif;font-stretch:85%;color:#6b6b65;letter-spacing:.02em}"
+    },
+    {
+      "name": "Step Log with Gate",
+      "kind": "custom",
+      "refersTo": "timing-bar",
+      "description": "Run steps grouped by tool; machine steps have round icons, gate steps a squared one.",
+      "html": "<ol class=\"ds-steps\"><li class=\"grp\">OpenTofu</li><li class=\"done\"><span class=\"ic\">&#10003;</span><div class=\"what\">Plan<small>+1 to add, 0 to change</small></div><div class=\"dur\"><span class=\"seg\" style=\"width:12px\"></span>6s</div></li><li class=\"done gate\"><span class=\"ic\">&#10003;</span><div class=\"what\">Approve plan<small>Approved by a person</small></div><div class=\"dur\"></div></li><li class=\"grp\">Ansible</li><li class=\"wait gate\"><span class=\"ic\"></span><div class=\"what\">Approve changes<small>A person approves here</small></div><div class=\"dur\">—</div></li></ol>",
+      "css": ".ds-steps{list-style:none;margin:0;padding:0;font:400 14px/1.45 'Archivo',system-ui,sans-serif;color:#121212}.ds-steps li{display:grid;grid-template-columns:22px 1fr auto;gap:12px;align-items:center;padding:10px 0;border-top:1px solid #e1e1da}.ds-steps li.grp{display:block;padding:16px 0 4px;border-top:0;font:600 11px 'Archivo',system-ui,sans-serif;font-stretch:85%;letter-spacing:.08em;text-transform:uppercase;color:#6b6b65}.ds-steps li.grp:first-child{padding-top:0}.ds-steps li.grp+li{border-top:0}.ds-steps .ic{width:18px;height:18px;border-radius:50%;display:grid;place-items:center;font-size:11px}.ds-steps .gate .ic{border-radius:3px}.ds-steps .done .ic{background:#121212;color:#fff}.ds-steps .wait .ic{border:1.5px dashed #cfcfc7}.ds-steps .what{font-weight:600}.ds-steps .wait .what{color:#6b6b65}.ds-steps small{display:block;font-size:13px;color:#6b6b65;font-weight:400;margin-top:2px}.ds-steps .dur{display:flex;align-items:center;gap:10px;font:500 12px 'JetBrains Mono',ui-monospace,monospace;color:#6b6b65}.ds-steps .seg{height:6px;background:#121212;border-radius:1px}"
+    },
+    {
+      "name": "Waiting Run Timing Bar",
+      "kind": "custom",
+      "refersTo": "timing-bar",
+      "description": "Measured step segments ending in the ink gate hatch, beside the hollow-ink waiting state.",
+      "html": "<div class=\"ds-wrun\"><span class=\"ds-st\"><i></i>Waiting for approval</span><div><div class=\"ds-tbar\"><i style=\"width:4px\"></i><i style=\"width:8px\"></i><i class=\"gate\"></i></div><div class=\"ds-tl\">9s</div></div></div>",
+      "css": ".ds-wrun{display:flex;gap:32px;align-items:center;font:400 14px/1.45 'Archivo',system-ui,sans-serif;color:#121212}.ds-st{display:inline-flex;align-items:center;gap:8px;font-weight:550}.ds-st i{width:8px;height:8px;border-radius:50%;border:2px solid #121212;box-sizing:border-box}.ds-tbar{display:flex;height:6px;width:150px;background:#e1e1da;border-radius:1px;overflow:hidden;gap:1px}.ds-tbar i{display:block;height:100%;background:#121212}.ds-tbar i.gate{width:14px;background:repeating-linear-gradient(90deg,#121212 0 2px,transparent 2px 5px)}.ds-tl{font-size:12px;color:#6b6b65;margin-top:5px}"
+    },
+    {
+      "name": "Tags",
+      "kind": "chip",
+      "refersTo": "tag-kind",
+      "description": "Mono chips for machine words; Archivo kind tags and agent tags for human words.",
+      "html": "<div class=\"ds-tags\"><span class=\"ds-tag\">deploy:staging</span><span class=\"ds-tag kind strong\">Server</span><span class=\"ds-tag kind clear\">Image</span><span class=\"ds-tag kind\">Workspace</span><span class=\"ds-tag kind\">claude-code</span></div>",
+      "css": ".ds-tags{display:flex;gap:8px;flex-wrap:wrap}.ds-tag{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:4px;background:#f6f6f2;border:1px solid #e1e1da;font:500 12px 'JetBrains Mono',ui-monospace,monospace;color:#3d3d39}.ds-tag.kind{font:600 12px 'Archivo',system-ui,sans-serif;font-stretch:85%;white-space:nowrap}.ds-tag.strong{border-color:#3d3d39}.ds-tag.clear{background:transparent}"
+    },
+    {
+      "name": "Planned Copy Field",
+      "kind": "input",
+      "refersTo": "planned-label",
+      "description": "A command with no make target yet: copy field ending in the dashed planned label.",
+      "html": "<div class=\"ds-copy\"><code>make runner-register URL=https://openbake.lan TAGS=amd64</code><span class=\"ds-planned\">planned</span></div>",
+      "css": ".ds-copy{display:flex;align-items:center;border:1px solid #cfcfc7;border-radius:6px;background:#f6f6f2;overflow:hidden}.ds-copy code{flex:1;min-width:0;padding:10px 12px;white-space:nowrap;overflow:auto;font:400 12.5px 'JetBrains Mono',ui-monospace,monospace;color:#121212}.ds-planned{display:inline-block;margin:0 10px;padding:1px 6px;border:1px dashed #cfcfc7;border-radius:4px;font:600 11px 'Archivo',system-ui,sans-serif;font-stretch:85%;color:#6b6b65;letter-spacing:.02em;white-space:nowrap}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Contact Sheet",
+    "overview": "**Creative North Star: \"The Contact Sheet\"**\n\nEvery workspace, server and run is a numbered frame on one photographer's contact sheet. The sheet is warm-neutral and quiet; frames sit in a strict table with their edge code (`01A`, `S01`, `148`) printed in amber mono at the left, the way a film's rebate numbers each exposure. The only expressive mark in the whole system is a hand-looped red grease-pencil ring, drawn around the one row, alert or approval gate that needs a human. Everything else is ink on paper.\n\nThe left edge is a black film-rebate rail with sprocket holes running down both sides, nav items grouped under small uppercase group labels, and amber edge-code counts beside each item. It is the world's material, not decoration: the rail is where the strip lives, the sheet is where the prints are laid out. Density is operational: rows carry name, path, profile, digest, state, step timing and a split-button action without crowding, because type does the hierarchy and color is held back for state. Runs read as a step log grouped by tool, and a run that needs a person stops at an approval gate drawn inside that log.\n\nThe system refuses the white-canvas, purple-accent card grid of DevPod and Docker Desktop. Depth is almost absent; panels are paper on a slightly darker sheet with a hairline, and only floating layers (menus, toasts) lift.",
+    "keyCharacteristics": [
+      "Black sprocket rail (232px) against a warm sheet; nav grouped (unlabeled daily group, then Setup, Admin); amber edge-code numerals for frame IDs and counts.",
+      "Ink is the primary action color; amber means in progress; pencil red means it needs you; green means healthy; waiting for a person is drawn in ink, not a new hue.",
+      "The grease-pencil ring is the single signature mark, used only on rows, alerts and live approval gates that need attention.",
+      "Step-timing bars are measured data: segment width is real seconds on one shared scale per surface.",
+      "Archivo across its width axis (narrow for nav, tabs, group labels and table headers); JetBrains Mono only for machine strings.",
+      "Anything shown that is not built yet carries a dashed \"planned\" label; the prototype never implies a command exists when it does not."
+    ],
+    "rules": [
+      {
+        "name": "The Three Signals Rule",
+        "body": "Amber means in progress, pencil red means it needs you, green means healthy. Waiting for a person is drawn in ink, never a fourth state hue. No state color is used decoratively, and no fourth hue enters the palette.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Mark Rule",
+        "body": "Pencil red is the only expressive color. If a screen has nothing failing, drifting or destructive, it has no red at all.",
+        "section": "colors"
+      },
+      {
+        "name": "The Machine Strings Rule",
+        "body": "Mono is for strings a machine produced or will consume: code, IDs, paths, digests, sizes, durations, counts, scope chips. Human sentences, state names, buttons and word-tags (template kinds, agent names, \"planned\") are always Archivo.",
+        "section": "typography"
+      },
+      {
+        "name": "The Width Axis Rule",
+        "body": "Hierarchy in chrome comes from Archivo's width axis and weight, not from size jumps: narrow semibold for nav, tabs, crumbs and headers; normal width for content.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat Sheet Rule",
+        "body": "Anything that sits on the sheet is flat. A shadow means the element floats over the sheet and will go away (menu, toast).",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** print every frame ID and count as an edge code: JetBrains Mono, amber on the rail, amber-ink (`#8a5f00`) on the sheet, zero-padded (\"05\", \"02A\").",
+      "**Do** reserve the grease-pencil ring for rows and alerts that need the user to act, and pair it with a plain-language \"why\" line and a fix action.",
+      "**Do** draw step timing to a shared seconds scale so bars are comparable across rows.",
+      "**Do** make the row's default action depend on its state and put the rest behind the split button's chevron.",
+      "**Do** set commands as copy fields (sheet-filled mono with a joined Copy button) wherever an action has a terminal equivalent.",
+      "**Do** keep depth tonal: paper on sheet with a 1px hairline (Flat Sheet Rule).",
+      "**Do** stop a run at its gate inside the step log, ring the live gate, and show the diff before the approve button.",
+      "**Do** mark every command, button or field that has no built make target with the dashed \"planned\" label; never present an unbuilt command as runnable."
+    ],
+    "donts": [
+      "**Don't** use pencil red for anything that isn't attention or destruction; no red accents, red links or red selection.",
+      "**Don't** use amber for anything but in-progress state and edge codes; no amber decoration on the sheet.",
+      "**Don't** set human sentences, state names or button labels in mono.",
+      "**Don't** nest panels inside panels, or shadow anything that sits on the sheet.",
+      "**Don't** bring back the white-canvas, purple-accent card grid; workspaces are table rows on the sheet, not cards.",
+      "**Don't** add a second expressive mark (glows, colored badges, gradient fills) beside the pencil ring; the sprocket strips, the live amber stripe and the ink gate hatch are the only patterned elements, and all three are the world's film material.",
+      "**Don't** give \"waiting for approval\" its own hue; it is ink (hollow ring, hatch) so the three signals keep one meaning each."
+    ]
+  }
+}

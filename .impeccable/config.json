@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "repeating-stripes-gradient",
+        "value": "*",
+        "files": [
+          "prototype/index.html"
+        ],
+        "createdAt": "2026-12-13T13:24:03.932Z",
+        "reason": "Contact Sheet direction chosen by the user on the decision page: film-rebate sprocket edge on the rail is the world's material; the striped bar marks a live step"
+      }
+    ]
+  }
+}

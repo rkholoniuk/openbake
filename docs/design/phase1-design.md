@@ -664,12 +664,17 @@ image, which the anchors above cover. `NATIVE=1` avoids the runner entirely.
 2. Compose.
 2a. **Scheduled drift checks:** a nightly job runs `make host … CHECK=1` (`--check --diff`)
     against the `test` inventory and `tofu plan -refresh-only` against workspaces, and opens an
-    issue when either reports changes (same dedupe as the nightly re-scan in 6.6).
+    issue when either reports changes (same dedupe as the nightly re-scan in 6.6). The
+    [control-plane proposal](control-plane.md) would later run these as scheduled runs (CP3);
+    until then this plan stands.
 3. Packer: one AWS AMI from a host profile.
 4. Live installs through prebuilt signed role layers or a scanning package mirror.
 5. Control plane, UI, accounts and roles (Coder-like): templates with versions and presets,
    image channels, Owner / User Admin / Template Admin / Image Admin / Security Admin / Auditor /
    Member roles.
+   Proposal: [control-plane.md](control-plane.md) (workspaces, servers, runs with approval gates,
+   inventories, variables, secret references, schedules, runners, agents), with a static UI mock
+   in `prototype/`.
 
 ## 10. Relation to the earlier Ansible dev-env design
 
