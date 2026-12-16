@@ -228,6 +228,7 @@ Scopes:
 
 1. **CP0, Python core:** port `scripts/workspace.sh` to the Python core and CLI with the same
    behaviour and tests (`tests/workspace.sh` keeps passing).
+   Architecture and task plan for CP0 and CP1: [web-app.md](web-app.md).
 2. **CP1, local UI for workspaces:** served from a container by `make ui`, loopback only, no
    accounts. Workspaces, templates and profiles.
 3. **CP2, runs and servers:** after T5/T6 ship `make host`. Run model, gates, inventories
