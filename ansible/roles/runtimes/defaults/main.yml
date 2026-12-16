@@ -5,7 +5,11 @@ runtimes_installer: mise
 
 # First entry is the default on PATH.
 python_versions: ["3.12", "3.13"]
-node_versions: ["24", "22"]
+# Node 24 only: the npm 10.9.9 in Node 22.23.5 and 22.24.0 (newest 22.x as of
+# 2026-12-16) bundles cross-spawn 7.0.6 (CVE-2026-137199), which fails
+# `make scan`. Add "22" back (or pass WS_NODE_VERSIONS) once a Node 22 release
+# ships a fixed npm.
+node_versions: ["24"]
 
 mise_version: "2026.11.6"
 mise_url: "https://github.com/jdx/mise/releases/download/v{{ mise_version }}/mise-v{{ mise_version }}-linux-{{ ws_arch.node }}"
