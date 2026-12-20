@@ -37,7 +37,7 @@ a desktop app. Checked at commit `5a0efcb` (2025-11-14).
 | **Providers** are declarative `provider.yaml` files with options and `exec` commands; Docker, Kubernetes and SSH are providers | `providers/docker/provider.yaml` | **Later.** Our templates (`templates/docker`, later Kubernetes and VMs) play this role through OpenTofu |
 | **Agent injected** into each workspace (`devpod agent`), reached over an SSH tunnel through `docker exec` or the provider; git and Docker credentials are forwarded from the laptop on demand, and an inactivity timeout stops idle workspaces | `pkg/agent/inject.go`, `pkg/credentials/` | **Leave for now.** Phase 1 uses `docker exec` and a per-workspace env file. Credential forwarding and idle stop are good ideas for CP3 |
 | **Desktop app** installed natively (dmg, msi, AppImage) | `desktop/src-tauri` | **Leave.** A native install breaks R1, and a shared team host needs a browser UI. A desktop wrapper around the same web UI stays possible later |
-| `devcontainer.json` as the workspace spec | `pkg/devcontainer` | **Open question** (section 11): reading a repository's `devcontainer.json` is the gap most users will notice |
+| `devcontainer.json` as the workspace spec | `pkg/devcontainer` | **Proposed** (section 11, item 1): OpenBake writes a `devcontainer.json` that opens its own image, published or built from source; reading a repository's own file is not proposed |
 
 Project health: Loft's last release is `v0.7.0-alpha.34` (2025-06-23) and the last commit is
 2025-11-14; the community fork `skevetter/devpod` is the active one (pushed 2026-12-09). We
@@ -334,8 +334,66 @@ share the Python CLI and its locks. W8 is clean-up and depends on T5.
 
 ## 11. Open questions
 
-1. Should OpenBake read a repository's `devcontainer.json` (image, features, ports,
-   `postCreateCommand`), as DevPod and Codespaces do? It is the most visible gap against them.
+1. **`devcontainer.json`**, the most visible gap against DevPod and Codespaces. Ansible roles
+   stay the only definition of what is in an image: phase 1 section 8 rejects devcontainer
+   Features, and that still holds. `devcontainer.json` is only a way to open an OpenBake image
+   in VS Code, JetBrains, Codespaces or DevPod. Proposed answer, three ways to get the image,
+   in order of preference:
+
+   | Way | `devcontainer.json` | When |
+   |---|---|---|
+   | **Published image** | `"image": "ghcr.io/<owner>/openbake/ws-<p>@sha256:…"`, a digest, never a tag | default once T9 publishes; what runs is exactly what CI scanned and signed |
+   | **Build from source** | `"build"` pointing at `images/Dockerfile` with `"target": "<p>"` | the OpenBake repo itself, teams without registry access, and before T9 |
+   | **Local image** | `"image": "ws-<p>:local"` | one machine only; not shareable, not pinned |
+
+   **Build from source** in detail:
+
+   ```jsonc
+   // .devcontainer/devcontainer.json in an application repo
+   {
+     "build": {
+       "dockerfile": "../openbake/images/Dockerfile",
+       "context": "../openbake",        // the build reads ansible/roles/ from here
+       "target": "devbox",              // profile = Dockerfile stage
+       "args": {}                       // optional WSV_* version overrides, never secrets
+     },
+     "remoteUser": "user"
+   }
+   ```
+
+   - **Pinning:** the build context must be a local path, so another repo adds OpenBake as a git
+     submodule (here `openbake/`) at a fixed commit. That commit is the version of the whole
+     environment. It pins the base image by digest, downloaded binaries by sha256, and the
+     PyPI and npm lockfiles.
+   - **Same build as `make image`:** the same Dockerfile, stages and roles, with no second
+     definition to keep in sync. The optional mise GitHub token goes in as a BuildKit secret
+     (`build.options`), never as a build arg.
+   - **Not identical images.** The `os` stage runs `apt-get upgrade` against the live Ubuntu
+     archive, and mise resolves Python and Node patch releases at build time until `mise.lock`
+     (M3). Two machines building the same commit a week apart get different packages. Pinning
+     apt to a `snapshot.ubuntu.com` date would close the apt part; it is not planned yet.
+   - **No checks.** Trivy and OSV gate every CI build (`make scan`), and a ClamAV scan is planned
+     for the weekly publish (v0.2). A devcontainer build runs none of them, and
+     `devcontainer.json` has no post-build hook to add them.
+   - **Cost:** every machine runs the full build (minutes) and needs network access to the
+     download sources. Once T9 exists, `cacheFrom` can cut this, but only if `images.yml` also
+     exports a registry cache (`cache-to type=registry,mode=max` to a separate ref); T9 does not
+     plan that yet. The build needs BuildKit with Dockerfile frontend 1.6 or later
+     (`RUN --mount`, `ADD --checksum`), as `make image` does.
+   - **Outside `make up`:** no OpenTofu state, no `ws.state-id` conflict check, no env file (so
+     no `PASSWORD` or API keys) and no data-image auth proxy. The IDE's own server replaces
+     code-server. `overrideCommand` defaults to true and skips our `ws-init` entrypoint; whether
+     it should run instead is for the spike, which also checks that each client (VS Code,
+     Codespaces, DevPod) initialises the submodule before building.
+
+   Not proposed: reading a repository's own `devcontainer.json` to build or start a workspace.
+   Its Features are install scripts run as root at build time, outside our gates, and pinned
+   only if the repo opts in; its lifecycle commands
+   (`postCreateCommand` and the rest) run code from the branch, which for a PR is untrusted.
+   A safe subset (ports, editor extensions) can be imported later.
+
+   Work: a `make devcontainer PROFILE= [FROM=image|source]` target that writes the file, plus
+   the spike. About 1.5 days, not in the W0–W8 total; it does not depend on the Python CLI.
 2. Desktop IDEs over SSH (VS Code Remote, JetBrains Gateway): an SSH server in the devbox image
    plus `make ssh-config`?
 3. Idle stop and credential forwarding (DevPod's agent): CP3 or later?
