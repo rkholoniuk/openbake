@@ -2,7 +2,7 @@
 #
 #   docker buildx bake -f images/docker-bake.hcl --load            devbox, data, agent
 #   docker buildx bake -f images/docker-bake.hcl --load agent      one image
-#   WS_PLATFORMS=linux/amd64,linux/arm64 WS_REGISTRY=ghcr.io/rkh0x7ea/openbake \
+#   WS_PLATFORMS=linux/amd64,linux/arm64 WS_REGISTRY=ghcr.io/rkholoniuk/openbake \
 #     docker buildx bake -f images/docker-bake.hcl --push
 #
 # Images are named ws-<profile>:<WS_TAG>, prefixed with WS_REGISTRY/ when it is set.
@@ -122,4 +122,21 @@ target "tofu" {
   inherits = ["_common"]
   target   = "tofu"
   tags     = [image("tofu")]
+}
+
+# Control-plane server (docs/design/implementation-plan.md S0). Local name only until T9
+# publishes it.
+target "server" {
+  context    = "."
+  dockerfile = "app/Dockerfile"
+  target     = "server"
+  platforms  = WS_PLATFORMS == "" ? [] : split(",", WS_PLATFORMS)
+  args       = { BASE_IMAGE = WS_BASE_IMAGE }
+  tags       = ["openbake-server:${WS_TAG}"]
+}
+
+target "server-test" {
+  inherits = ["server"]
+  target   = "server-test"
+  tags     = ["openbake-server-test:${WS_TAG}"]
 }

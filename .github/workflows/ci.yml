@@ -34,6 +34,22 @@ jobs:
       - name: Template tests
         run: make test-template
 
+  # Control plane (docs/design/implementation-plan.md): app tests and the stack on this daemon.
+  app:
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: make app-test
+        run: make app-test
+      - name: make stack-test
+        run: make stack-test
+      - name: make scan-stack
+        run: make scan-stack
+
   images:
     needs: lint
     strategy:

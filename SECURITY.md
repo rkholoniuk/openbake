@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Please report vulnerabilities privately through GitHub's
-[private vulnerability reporting](https://github.com/rkh0x7EA/openbake/security/advisories/new)
+[private vulnerability reporting](https://github.com/rkholoniuk/openbake/security/advisories/new)
 rather than in a public issue. Include what you found, how to reproduce it, and which image,
 role or commit it affects.
 
@@ -14,6 +14,7 @@ We aim to acknowledge reports within 3 working days.
 - Ansible roles in `ansible/roles/` and the images built from them
 - the build files in `images/`
 - secrets handling (env files, build secrets, logs)
+- the control plane in `app/` and `stack/` (in development, not yet released)
 
 Vulnerabilities in upstream packages shipped in the images (Ubuntu, Node, Python packages, editors,
 agent CLIs) should go to those projects. We fix them here by updating pins and rebuilding.

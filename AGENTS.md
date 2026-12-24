@@ -18,6 +18,8 @@ built and in which order.
   `setup-trivy` Actions (CVE-2026-33634).
 - **Supply chain:** follow [docs/security/supply-chain-policy.md](docs/security/supply-chain-policy.md)
   (sources, pins, no install scripts, gates, adding a dependency).
+- **Compliance:** [docs/security/compliance.md](docs/security/compliance.md) lists the controls we
+  claim. A change that weakens one updates that document in the same PR.
 - **Secrets:** never in build args, `WS_*` variables, role defaults, logs or commits.
 - **Design changes:** update [docs/design/phase1-design.md](docs/design/phase1-design.md) in the
   same PR when behaviour differs from it.

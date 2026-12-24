@@ -90,7 +90,7 @@ var_group    id, name, version, values (YAML), schema_ok, schema_errors
 secret_ref   id, name, provider, path, last_test_ok          # no value column
 template     id, name, kind (workspace|server|image), repository_id,
              playbook | tofu_dir, inventory_ids[], var_group_ids[], secret_ref_ids[],
-             runner_tag, auto_apply_after_clean_check (default false)
+             runner_tag, signed_revision (security-architecture.md 4.3)
 run          id, template_id, requested_by (user|agent), reason, status, stages[],
              approved_by[], started_at, finished_at, commit, plan_digest,
              var_group_versions[], resolved_hosts[]
@@ -103,10 +103,13 @@ event        id, at, actor, action, object, detail                # append-only
 ```
 
 Run status: `queued → running → waiting_approval → running → success | failed | drift |
-rejected | cancelled`. A run that loses its runner moves to `failed` after a heartbeat timeout;
-it never stays `running`.
+rejected | cancelled | uncertain`. A run that loses its runner during a stage without side
+effects moves to `failed` after a heartbeat timeout; during a stage that may have side effects
+(credentialed plan or check, apply) it becomes `uncertain`, which blocks the next mutating run on
+the same target until a human resolves it (ui-roadmap.md 5.3). It never stays `running`.
 
-Storage: SQLite by default, Postgres optional. No secret values in either.
+Storage: Postgres ([ui-roadmap.md](ui-roadmap.md) D3). No workload secret values; login material
+(password hashes, encrypted second-factor seeds) is listed in ui-roadmap.md 4.4.
 
 ## 6. Run lifecycle (server template)
 
@@ -122,15 +125,17 @@ Storage: SQLite by default, Postgres optional. No secret values in either.
    `wait_for_connection`.
 5. **Ansible check:** `ansible-playbook --check --diff` (`make host … CHECK=1`).
 6. **Gate 2:** a human approves the diff. Approval is bound to the commit, the variable-group
-   versions and the resolved host list used for the check; if any differs, the apply refuses.
+   versions, the secret versions and the resolved host list used for the check; if any differs,
+   the apply refuses.
    Gate 2 is not skipped when the check reports no changes, because check mode does not reliably
-   predict changes (tasks that depend on earlier ones); a template can opt in to auto-apply after
-   a clean check, off by default.
+   predict changes (tasks that depend on earlier ones). There is no auto-apply after a clean
+   check (security-architecture.md 7).
 7. **Ansible apply**, then a second check that must report `changed=0` (idempotence).
 
 Workspace templates use the same model with the `docker` inventory and usually no gate. Image
-templates run `make image`, `make smoke`, `make check` and the scan gates, then publish only after
-approval.
+templates run `make image`, `make smoke`, `make check` and the scan gates. Publishing from the
+control plane is deferred: it needs its own `image-publish` operation and gate, and until then
+publishing stays the CI release job (phase 1 T9).
 
 A **drift check** is a run in mode `check`: `tofu plan -refresh-only` plus `ansible-playbook
 --check --diff`, ending in `drift` if either reports changes. "Restore" creates an apply run with
@@ -140,11 +145,16 @@ the same gates.
 
 - The control plane stores `secret://provider/path` references. The runner resolves them at run
   time, writes them to a 0600 file in a tmpfs, and deletes it when the run ends.
-- Providers, in order of priority: `env-file` (today's per-workspace env file), SOPS + age (files
-  in git), OpenBao (MPL-2.0). Infisical optional (MIT outside `ee/`). HashiCorp Vault works
-  through the same API as OpenBao but is BUSL-licensed, so it is not the default. The Bitwarden
+- Providers: `env-file` (today's per-workspace env file) for local workspaces; **Vault or
+  OpenBao** (same API for the features used) as the main provider for server and image runs
+  from CP2, with per-stage JWT identities, SSH certificates and leased cloud credentials
+  ([ui-roadmap.md](ui-roadmap.md) 8); SOPS + age (files in git) and Infisical (MIT outside `ee/`)
+  in CP4. Vault is BUSL-licensed: OpenBake calls its API and ships neither; a bundled OpenBao is
+  deferred (ui-roadmap.md 8.1). The Bitwarden
   Secrets Manager SDK licence restricts use outside Bitwarden; not supported until that changes.
-- Runners authenticate to the secret provider with their own identity. The control plane never
+- Jobs authenticate to the secret provider with a per-stage identity from the signer
+  (Vault/OpenBao JWT, [security-architecture.md](security-architecture.md) 4.5) or, for other
+  providers, the runner's own identity. The control plane never
   stores or forwards secret values, and they are never in the event log.
 - Run logs, the plan summary, the Gate 2 diff and OpenTofu state are **best effort**: they stay
   free of secrets only if roles follow 6.5 (`no_log`, `diff: false`) and OpenTofu values are
@@ -165,8 +175,9 @@ the same gates.
 - A job sent to a runner contains template, refs and variables, never secret values.
 - Runner registration uses a one-time token; the runner keeps its credential in a 0600 file.
   Credentials can be revoked from the UI and rotate on a schedule.
-- Runners only pull jobs over TLS from the control plane URL they registered with, so a job's
-  origin is the authenticated connection; jobs carry the template's commit SHA, and the runner
+- Runners pull work orders over mutual TLS from the control plane URL they registered with,
+  and accept only orders signed by the worker for a signed template revision
+  (security-architecture.md 4.3, 4.4); jobs carry the template's commit SHA, and the runner
   checks out that commit itself.
 - Runners run the signed runner image (T9/T10, planned) and verify it as `make` will.
 - Tags route runs (`amd64`, `hcloud`, `lab`). A runner older than the control plane's minimum
@@ -174,18 +185,21 @@ the same gates.
 
 ## 9. Agents
 
-The control plane is agent-first in the sense that everything the UI does is an API call, and
-the same API is exposed as an MCP server. It is not agent-first in the sense of agents acting
+The control plane is agent-first in the sense that one application service backs the UI, the
+bearer-token API and an MCP server, each with its own allowlist of operations: template edits,
+template signing and approvals are browser-only and need a passkey (security-architecture.md
+4.3, 4.4). It is not agent-first in the sense of agents acting
 alone.
 
 **A plan is code execution.** `tofu plan` runs provider code and `external` data sources;
 `ansible-playbook --check` runs lookups and any task with `check_mode: false`. Both run on the
-runner with the template's secrets resolved, before any gate. So the boundary is not "plan vs
+runner with the template's secrets resolved: the plan before Gate 1, the check after Gate 1 but
+before Gate 2 (security-architecture.md 4.5). So the boundary is not "plan vs
 apply" but "who controls what the run executes":
 
 - Only humans change a template's repository ref, inventories, variable groups or secret
-  references; the agent API has no endpoint that edits them. Until accounts and roles exist
-  (section 11), "humans" means whoever can reach the loopback UI; from CP2 on, the template
+  references; the agent API has no endpoint that edits them. Until roles exist
+  (CP4), "humans" means the single admin account (ui-roadmap.md D4); from CP2 on, the template
   edit endpoints are UI-session only, and a minimal Template Admin role (phase 1 section 9
   item 5) lands no later than CP4, before agents in CP5.
 - Plan and check runs with secrets use only the template's pinned ref.
@@ -228,20 +242,29 @@ Scopes:
 
 1. **CP0, Python core:** port `scripts/workspace.sh` to the Python core and CLI with the same
    behaviour and tests (`tests/workspace.sh` keeps passing).
-   Architecture and task plan for CP0 and CP1: [web-app.md](web-app.md).
-2. **CP1, local UI for workspaces:** served from a container by `make ui`, loopback only, no
-   accounts. Workspaces, templates and profiles.
+   Architecture and task plan for CP0 and CP1: [web-app.md](web-app.md), revised by
+   [ui-roadmap.md](ui-roadmap.md) (Django, Compose stack, UX milestones).
+2. **CP1, local UI for workspaces:** a Compose stack started by `make start`, loopback by
+   default, one admin account. Workspaces and profiles (UX1 in ui-roadmap.md 10).
 3. **CP2, runs and servers:** after T5/T6 ship `make host`. Run model, gates, inventories
-   (`static`, `file`, `tofu`), variable groups with argument-spec validation, the local runner.
-4. **CP3, schedules and drift:** section 9 item 2a moves here.
-5. **CP4, secret providers, remote runners and a minimal Template Admin role.**
+   (`static`, `file`, `tofu`), variable groups with argument-spec validation, the local runner,
+   Vault and OpenBao as secret provider (ui-roadmap.md 8), and the Merkle audit log with signed
+   checkpoints copied off the host (security-architecture.md 10a.2), compliance profiles
+   for server templates with OpenSCAP evidence (security/compliance.md C10), and personal
+   data export and deletion (C15).
+4. **CP3, schedules and drift:** section 9 item 2a moves here. Compliance drift and evidence
+   export (security/compliance.md C11, C12).
+5. **CP4, further secret providers (SOPS, Infisical), remote runners, team accounts and roles,**
+   and the audit log served as C2SP tlog-tiles with witness cosigning (security-architecture.md
+   10a.3).
 6. **CP5, agents:** API scopes, MCP server, skills.
-7. **Later:** accounts and roles (section 9 item 5).
+7. **Accounts:** one admin with a second factor from CP1; team accounts and roles in CP4
+   ([ui-roadmap.md](ui-roadmap.md) D4).
 
 ## 12. Open questions
 
-1. Do teammates on one shared host see each other's workspaces, and what authentication does the
-   UI need beyond loopback?
+1. Do teammates on one shared host see each other's workspaces? Authentication is settled in
+   ui-roadmap.md 7.2; the visibility rules are part of team mode (7.4 there).
 2. Should drift on a server open a GitHub issue (as in section 9 item 2a), a UI notification, or
    both?
 3. Is approval by the same person who requested the run allowed for a solo user, and how is that

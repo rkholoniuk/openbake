@@ -89,7 +89,7 @@ editors; antivirus on hosts; Falco.
 ### J1: ready-made workspace
 
 ```sh
-git clone https://github.com/rkh0x7EA/openbake && cd openbake
+git clone https://github.com/rkholoniuk/openbake && cd openbake
 make up PROFILE=devbox        # pulls + verifies runner and image, creates the env file with a
                               # random PASSWORD if missing, starts the container
 make password NAME=devbox     # shows the code-server password
@@ -375,7 +375,7 @@ Makefile check. The container also gets `restart = "unless-stopped"`.
 
 | Target | Behaviour |
 |---|---|
-| `make up PROFILE= [NAME=] [IMAGE=] [VERIFY=0] [REPO= [DIR=]] [BIND=] [WS_ENV=]` | 1. Image: `IMAGE`, else `ws-<p>:local` if present, else `ghcr.io/rkh0x7ea/openbake/ws-<p>:ubuntu-24.04` (pulled). 2. Verifies the pulled image's signature (6.8) unless `VERIFY=0` or a `:local` image. 3. Ensures the env file (6.5). 4. Conflict check: refuses if a container **or volume** named for this workspace carries a different `ws.state-id` (or none), naming the other state directory when it is found. 5. `tofu apply -var running=true …` with the variables in `workspace.tfvars.json`, kept only if the apply succeeds. 6. With `REPO=`, the repository checkout below. `PROFILE`, `IMAGE`, `BIND` and `WS_ENV` default to the values of the last successful `up` (a profile change resets `IMAGE`), so `make up NAME=x` brings back the same workspace; `WS_ENV` reaches OpenTofu as `TF_VAR_env`, apart from the other variables |
+| `make up PROFILE= [NAME=] [IMAGE=] [VERIFY=0] [REPO= [DIR=]] [BIND=] [WS_ENV=]` | 1. Image: `IMAGE`, else `ws-<p>:local` if present, else `ghcr.io/rkholoniuk/openbake/ws-<p>:ubuntu-24.04` (pulled). 2. Verifies the pulled image's signature (6.8) unless `VERIFY=0` or a `:local` image. 3. Ensures the env file (6.5). 4. Conflict check: refuses if a container **or volume** named for this workspace carries a different `ws.state-id` (or none), naming the other state directory when it is found. 5. `tofu apply -var running=true …` with the variables in `workspace.tfvars.json`, kept only if the apply succeeds. 6. With `REPO=`, the repository checkout below. `PROFILE`, `IMAGE`, `BIND` and `WS_ENV` default to the values of the last successful `up` (a profile change resets `IMAGE`), so `make up NAME=x` brings back the same workspace; `WS_ENV` reaches OpenTofu as `TF_VAR_env`, apart from the other variables |
 | `make stop NAME=` | `tofu apply -var running=false` |
 | `make down NAME= [CONFIRM=yes]` | prompts unless `CONFIRM=yes`, then `tofu destroy`; deletes the remote env-file copy |
 | `make ls` | containers and volumes with `ws.managed=true` on the current endpoint, plus state directories |
@@ -514,18 +514,20 @@ sops and Kubernetes Secrets come later. The `profile_tasks` callback is not enab
 | Weekly rebuild, Mondays 03:00 UTC | **ratchet** (`security/ratchet.py`): publish if the new image has no blocking finding that the published digest lacks. A finding's identity is (vulnerability ID, package name). The baseline is a fresh Trivy scan of the published digest. With no published digest yet, the absolute gate applies. Old findings that remain get an issue each |
 | Every CI run | `security/check-ignores.py` fails on an `ignore.yaml` entry with no reason, or an expiry in the past or more than 30 days out |
 
-**Build and publish (`images.yml`):** covers the four workspace images **and the runner**.
+**Build and publish (`images.yml`):** covers the four workspace images **and the runner**, and the control-plane server image once it is released (`make test-published` below).
 - amd64 and arm64 are built on native runners (`ubuntu-24.04`, `ubuntu-24.04-arm`) and merged with
   `docker buildx imagetools create`.
 - Builds use `--sbom=true --provenance=mode=max`.
 - The weekly run adds a ClamAV scan of `docker export` output (owner requirement, section 12);
   any hit blocks.
-- Images are signed with keyless cosign. Identity:
-  `^https://github.com/rkh0x7EA/openbake/.github/workflows/images.yml@refs/`, issuer
+- Images and their SBOM and provenance attestations, for every platform, are signed with keyless
+  cosign; `make test-published` verifies the signatures, subject digests, builder ID and release
+  identity, and fails on a missing or re-signed predicate (T9). Identity:
+  `^https://github.com/rkholoniuk/openbake/.github/workflows/images.yml@refs/`, issuer
   `https://token.actions.githubusercontent.com`.
 - Tag scheme in `images/docker-bake.hcl`: `${WS_REGISTRY}/ws-<p>:${WS_TAG}` when `WS_REGISTRY` is
   set, `ws-<p>:${WS_TAG}` when it is empty. Defaults are empty and `local`. CI sets
-  `WS_REGISTRY=ghcr.io/rkh0x7ea/openbake` and publishes `ubuntu-24.04` (moving),
+  `WS_REGISTRY=ghcr.io/rkholoniuk/openbake` and publishes `ubuntu-24.04` (moving),
   `ubuntu-24.04-<YYYYMMDD>` (fixed) and `edge` (every merge to `main`).
 
 **Nightly re-scan (`rescan.yml`, 02:00 UTC):** Trivy and OSV on each latest published tag. It opens
@@ -717,7 +719,7 @@ fallback for.
 | 2026-11-14 | Runner never used to configure the local machine directly; SSH back instead | design, from review round 2 |
 | 2026-11-14 | Project name OpenBake; repo `rkh0x7EA/openbake` | owner |
 | 2026-11-14 | D4: license Apache-2.0 (explicit patent grant), replacing the MIT file the repo was created with | owner |
-| 2026-11-14 | D2: registry GHCR, `ghcr.io/rkh0x7ea/openbake/ws-<profile>` | owner |
+| 2026-11-14 | D2: registry GHCR, `ghcr.io/rkh0x7ea/openbake/ws-<profile>` (owner changed on 2026-12-23, below) | owner |
 | 2026-11-14 | D3: `make up` prefers a `ws-<p>:local` image when one exists | owner |
 | 2026-11-14 | Inventories per environment under `ansible/inventories/` (`local`, `test`, `example` committed; real ones git-ignored) | owner |
 | 2026-11-14 | Dedicated automation account for host runs (`automation_account` role, opt-in bootstrap); `become` per task or block, not per play | owner |
@@ -733,6 +735,7 @@ fallback for.
 | 2026-11-14 | Tool split (6.0): OpenTofu provisions, Ansible configures; inventories generated from OpenTofu outputs; remote Kubernetes via Ansible-installed RKE2 + Rancher | owner |
 | 2026-11-14 | Testing: lint (yamllint, ansible-lint, syntax check, actionlint, shellcheck), `--check` replay on built images, Trivy gate; CI is a thin wrapper over `make ci` | owner |
 | 2026-11-14 | D5: copy the spike without history (T1) | owner |
+| 2026-12-23 | Repo owner is `rkholoniuk`: repo `rkholoniuk/openbake`, registry `ghcr.io/rkholoniuk/openbake/ws-<profile>`, signing identity under `https://github.com/rkholoniuk/openbake/` | owner |
 
 ## Detailed Implementation Plan
 
@@ -748,7 +751,7 @@ Each task ends with its check green; checks marked *(manual)* are recorded in th
 | T6 | New host roles and host profiles | Create roles `dotfiles`, `firewall`, `hardening`, `auto_updates` (target asserts, `meta/argument_specs.yml`); argument specs for the other 9 roles; profiles `workstation`, `hardened-server`; `host.yml` jobs for both and the over-SSH job; target-refusal tests in `ci.yml` | `host.yml` matrix passes; refusal tests pass | 2 |
 | T7 | Docker template and workspace commands | Create `templates/docker/*`, `scripts/docker-endpoint.sh`, `scripts/workspace.sh`, `tests/workspace.sh`, the `tofu` tool stage; Makefile `up stop down ls shell password test-template test-workspace`; remove `run-*`; both tests in `ci.yml`; `REPO=` (issue #1). *Done except the remote template job, which waits for `host.yml` (T5); `NATIVE=1` waits for `bootstrap.sh` (T5)* | `make test-template` and `make test-workspace` pass; *(later)* the remote job | 2.5 |
 | T8 | Secrets and lint | Modify `ansible/ansible.cfg` (6.5). Create `ansible/lint/ws_secret_no_log.py`, `.ansible-lint`, `.yamllint`, `.gitleaks.toml`, `tests/secrets-sentinel.sh`, `tests/roles/sentinel_leak/`; wire into `ci.yml` and `host.yml` | sentinel passes; negative control detected; lint passes | 1.5 |
-| T9 | Supply chain, including the runner image | Create `runner/Dockerfile`, `runner/ws-runner-init`, bake target `runner`; `.github/workflows/images.yml`, `rescan.yml`, `security/*`; runner and cosign digests into `versions.yml` | a deliberately old base with a known fixable CRITICAL fails; the current base passes; `cosign verify` passes on `:edge` for all 5 images; a re-scan creates exactly one issue for a seeded finding | 2.5 |
+| T9 | Supply chain, including the runner image | Create `runner/Dockerfile`, `runner/ws-runner-init`, bake target `runner`; `.github/workflows/images.yml`, `rescan.yml`, `security/*`; runner and cosign digests into `versions.yml`. Once the control plane is released, the same for `openbake-server` (security/compliance.md C2, C3). `make test-published`: for every image and platform, verify the image signature and the SBOM and provenance attestations (signature, subject digest, builder ID, release identity), with negative tests for a missing and a re-signed predicate | a deliberately old base with a known fixable CRITICAL fails; the current base passes; `make test-published` passes on `:edge` for all 5 images (6 with the server) and fails on each negative case; a re-scan creates exactly one issue for a seeded finding | 2.5 |
 | T10 | Runner as the default path | Makefile wrapper with the 6.8 mounts, network and uid handling; independent cosign verification of the runner and pulled images; local `make host` over SSH; switch CI jobs to the runner, keep one `NATIVE=1` job | all CI jobs pass through the runner; the `NATIVE=1` job passes; a runner digest that fails verification is refused | 1.5 |
 | T11 | Docs and timing | `README.md` (J1-J5), `templates/docker/README.md`, `docs/roles.md`, `docs/security.md`; time G7 | *(manual)* G7 under 10 minutes excluding image downloads, on Ubuntu and a Mac | 1 |
 | | **Total** | | | **19.0** |

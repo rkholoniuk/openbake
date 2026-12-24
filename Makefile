@@ -7,7 +7,7 @@
 #   make lint                        yamllint, profiles consistency, ansible-lint, --syntax-check, actionlint, zizmor, shellcheck
 #   make check [PROFILE=devbox]      re-apply an image's roles with --check: must report changed=0
 #   make scan [PROFILE=devbox]       Trivy (CRITICAL with a fix, secrets) + OSV (malicious packages) gate
-#   make ci [PROFILE=devbox]         everything CI runs, in the same order (lint image smoke check scan)
+#   make ci [PROFILE=devbox]         everything CI runs, in the same order (lint, app-test, stack-test, image, smoke, check, scan)
 #   make refresh [PROFILE=devbox]    rebuild from scratch (pinned base + today's security updates),
 #                                    then smoke, check and scan. A plain `make image` reuses cached layers.
 #   make custom FROM=agent ROLES=hello_custom [VARS='{"hello_custom_packages":["htop"]}']
@@ -22,6 +22,14 @@
 #   make ls | make shell NAME= | make password NAME=
 #   make test-template               tofu fmt/validate/test for templates/docker (no daemon needed)
 #   make test-workspace [PROFILE=devbox]  lifecycle test against the local daemon
+#
+# Control plane (docs/design/implementation-plan.md; built locally, on the local daemon):
+#   make start [OPENBAKE_PORT=7080]  start the stack; prints its URL
+#   make stack-stop | stack-status | stack-logs
+#   make app-test                    pytest for app/ against a throwaway Postgres
+#   make stack-test                  start, restart and two installations on this daemon
+#   make scan-stack                  Trivy and OSV gates on the server and Postgres images
+#   make app-lock                    regenerate app/requirements/*.txt (3-day cooldown)
 #
 # Images are ws-<profile>:$(WS_TAG). Build settings are WS_* variables, see
 # images/docker-bake.hcl, e.g.
@@ -42,7 +50,8 @@ ref = $(if $(WS_REGISTRY),$(WS_REGISTRY)/)ws-$(1):$(WS_TAG)
 
 .DEFAULT_GOAL := help
 .PHONY: help image smoke lint check check-ci check-custom scan ci refresh custom prune-cache \
-	up stop down ls shell password test-template test-workspace tofu-lock
+	up stop down ls shell password test-template test-workspace tofu-lock \
+	start stack-stop stack-status stack-logs app-test stack-test scan-stack app-lock
 
 LINT_IMAGE    = $(call ref,lint)
 SCAN_IMAGE    = $(call ref,scan)
@@ -52,10 +61,13 @@ OSV_LOCKFILES = -L /src/ansible/roles/agents/files/package-lock.json \
 	-L /src/ansible/roles/data_sample/files/streamlit-dagster/uv.lock \
 	-L requirements.txt:/src/images/requirements/ansible.txt \
 	-L requirements.txt:/src/images/requirements/lint.txt \
-	-L requirements.txt:/src/ansible/roles/runtimes/files/uv-requirements.txt
-TRIVY = docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+	-L requirements.txt:/src/ansible/roles/runtimes/files/uv-requirements.txt \
+	-L requirements.txt:/src/app/requirements/server.txt \
+	-L requirements.txt:/src/app/requirements/dev.txt
+TRIVY_RUN = docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
 	  -v ws-trivy-cache:/root/.cache/trivy -v "$(CURDIR)/security:/security:ro" \
-	  $(SCAN_IMAGE) image --ignorefile /security/trivyignore.yaml --exit-code 1 --no-progress
+	  $(SCAN_IMAGE) image --exit-code 1 --no-progress
+TRIVY = $(TRIVY_RUN) --ignorefile /security/trivyignore.yaml
 # Check-mode policy shared by CI and `make ci`: blocking profiles fail the run;
 # report-only profiles only warn (use for a profile whose roles are being reworked).
 CHECK_BLOCKING    ?= minimal devbox data agent
@@ -72,8 +84,8 @@ smoke:
 
 # All tools run in a container built from the Dockerfile `lint` stage.
 lint:
-	docker buildx bake -f images/docker-bake.hcl --print minimal devbox data agent custom lint check scan tofu > /dev/null
-	$(BAKE) lint
+	docker buildx bake -f images/docker-bake.hcl --print minimal devbox data agent custom lint check scan tofu server server-test > /dev/null
+	$(BAKE) lint server-test
 	docker run --rm -v "$(CURDIR):/src:ro" -e ANSIBLE_ROLES_PATH=/src/custom/roles:/src/ansible/roles \
 	  -e ANSIBLE_CONFIG=/src/ansible/ansible.cfg -e HOME=/tmp $(LINT_IMAGE) sh -euc '\
 	    echo "== yamllint"; yamllint --strict .; \
@@ -92,8 +104,11 @@ lint:
 	    if grep -rnE "uses: *[^ ]+@" .github/workflows | grep -vE "@[0-9a-f]{40}( |$$)"; then \
 	      echo "unpinned action(s) above: pin to a full commit SHA" >&2; exit 1; fi; \
 	    echo "== shellcheck"; shellcheck images/smoke.sh tests/*.sh scripts/*.sh ansible/apply.sh .github/scripts/*.sh \
+	      stack/postgres/entrypoint.sh \
 	      ansible/roles/base/files/ws-init ansible/roles/base/files/ws-info ansible/roles/base/files/ws-env.sh \
 	      ansible/roles/git/files/ws-repo ansible/roles/git/files/git-credential-ws'
+	docker run --rm -v "$(CURDIR):/src:ro" -e RUFF_NO_CACHE=true openbake-server-test:$(WS_TAG) sh -euc '\
+	    echo "== ruff (app/)"; ruff check --no-cache .; ruff format --no-cache --check .'
 
 # check with the CI policy (blocking vs report-only), limited to PROFILE when given.
 CI_SELECTED = $(or $(PROFILE),$(CI_PROFILES))
@@ -108,6 +123,9 @@ CI_PROFILES ?= minimal devbox data agent
 ci:
 	$(MAKE) lint
 	$(MAKE) test-template
+	$(MAKE) app-test
+	$(MAKE) stack-test
+	$(MAKE) scan-stack
 	$(MAKE) image PROFILE="$(CI_SELECTED)"
 	$(MAKE) smoke PROFILE="$(CI_SELECTED)"
 	$(if $(filter devbox,$(CI_SELECTED)),$(MAKE) test-workspace PROFILE=devbox)
@@ -204,6 +222,58 @@ tofu-lock:
 	docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e TF_DATA_DIR=/tmp/tofu-data \
 	  -v "$(CURDIR)/templates/docker:/src" -w /src $(TOFU_IMAGE) \
 	  providers lock -platform=linux_amd64 -platform=linux_arm64
+
+# Control-plane stack (scripts/stack.sh). Always on the local daemon, whatever DOCKER_HOST says.
+start:
+	@bash scripts/stack.sh start
+stack-stop:
+	@bash scripts/stack.sh stop
+stack-status:
+	@bash scripts/stack.sh status
+stack-logs:
+	@bash scripts/stack.sh logs
+
+app-test:
+	$(BAKE) server-test
+	bash scripts/app-test.sh
+
+# Regenerate app/requirements/*.txt from the .in files in a container, with the 3-day cooldown
+# (supply-chain-policy.md 3.4). uv comes hash-pinned from the runtimes role's requirements; the
+# output goes to the host through stdout, so the container never writes into the checkout.
+app-lock:
+	$(BAKE) server-test
+	@for f in server dev; do \
+	  docker run --rm -v "$(CURDIR):/src:ro" -w /tmp -e HOME=/tmp --entrypoint sh openbake-server-test:$(WS_TAG) -euc '\
+	    python3 -m venv /tmp/uv && /tmp/uv/bin/pip install -q --no-cache-dir --require-hashes --only-binary :all: \
+	      -r /src/ansible/roles/runtimes/files/uv-requirements.txt; \
+	    cutoff=$$(python3 -c "import datetime as d; print((d.date.today() - d.timedelta(days=3)).isoformat())"); \
+	    cd /src && /tmp/uv/bin/uv pip compile -q --no-cache --universal --generate-hashes --python-version 3.12 \
+	      --exclude-newer "$$cutoff" app/requirements/'$$f'.in -o /tmp/out.txt && cat /tmp/out.txt' > app/requirements/$$f.txt.new \
+	    && mv app/requirements/$$f.txt.new app/requirements/$$f.txt || { rm -f app/requirements/$$f.txt.new; exit 1; }; \
+	done
+
+# The stack's images through the same Trivy and OSV gates as the workspace images.
+POSTGRES_IMAGE = postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+STACK_SCAN_IMAGES = openbake-server:$(WS_TAG) openbake-server-test:$(WS_TAG) $(POSTGRES_IMAGE)
+scan-stack:
+	$(BAKE) scan server server-test
+	docker pull -q $(POSTGRES_IMAGE) > /dev/null
+	@for img in $(STACK_SCAN_IMAGES); do \
+	  ignore=/security/trivyignore.yaml; \
+	  if [ "$$img" = "$(POSTGRES_IMAGE)" ]; then ignore=/security/trivyignore-postgres.yaml; fi; \
+	  echo "== trivy: $$img"; \
+	  $(TRIVY_RUN) --ignorefile $$ignore --scanners vuln --severity CRITICAL --ignore-unfixed "$$img" || exit 1; \
+	  $(TRIVY_RUN) --ignorefile $$ignore --scanners secret "$$img" || exit 1; \
+	  echo "== osv: malicious packages in $$img"; \
+	  docker save "$$img" | docker run -i --rm --entrypoint sh -v "$(CURDIR)/security:/security:ro" $(SCAN_IMAGE) -c '\
+	    cat > /tmp/image.tar && \
+	    osv-scanner scan image --archive /tmp/image.tar --config /security/osv-scanner.toml \
+	      --format json --output-file /tmp/osv.json > /tmp/osv.log 2>&1; rc=$$?; \
+	    python3 /security/osv-gate.py /tmp/osv.json $$rc image || { tail -20 /tmp/osv.log; exit 1; }' || exit 1; \
+	done
+
+stack-test:
+	bash tests/stack.sh
 
 # BuildKit keeps apt/npm/uv/download caches between builds; this clears them.
 prune-cache:

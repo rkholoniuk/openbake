@@ -22,11 +22,12 @@ SBOMs, this policy and a vulnerability process, which is why we keep them.
 
 | Source | Used for | Pinned by |
 |---|---|---|
-| Docker Hub `ubuntu:24.04` | base image | multi-arch index digest in `images/Dockerfile` |
+| Docker Hub `ubuntu:24.04` | base image, also of the control-plane server image | multi-arch index digest in `images/Dockerfile` and `app/Dockerfile` |
+| Docker Hub `postgres` | the control plane's database (`stack/compose.yaml`) and its tests (`app/compose.test.yaml`) | version tag plus multi-arch index digest |
 | Ubuntu archive (signed) | apt packages, including nginx and OpenSSL for dashboard authentication | archive signatures; `apt-get upgrade` on every from-scratch build |
 | GitHub releases | mise, Neovim, code-server, yq, gh, Trivy, OSV-Scanner, actionlint, OpenTofu (`ws-tofu` tool image) | version + sha256 per architecture, checked against the release's checksum file or GitHub's asset digest; a version without a pinned checksum fails (**build**) |
 | npmjs.org | Codex and Claude Code CLIs and their dependencies | `ansible/roles/agents/files/package-lock.json` (registry, integrity and install scripts checked by `scripts/check-npm-lock.py`, **CI**), `npm ci --ignore-scripts` |
-| PyPI | ansible-core, lint tools, uv; data sample deps | version + sha256 (`--require-hashes --only-binary :all:`); `uv.lock` (`uv sync --frozen --no-build`) |
+| PyPI | ansible-core, lint tools, uv; data sample deps; the control plane's server and test packages (`app/requirements/`) | version + sha256 (`--require-hashes --only-binary :all:`); `uv.lock` (`uv sync --frozen --no-build`) |
 | mise (python-build-standalone, nodejs.org) | Python and Node | major/minor versions in role defaults, resolved at build time; `mise.lock` *(M3)* (gap, section 10) |
 | Open VSX | code-server extensions | none installed until pinned *(M3)* |
 | OpenTofu Registry (`registry.opentofu.org`) | `kreuzwerker/docker` provider for the workspace template (runs in the `ws-tofu` tool image, never in a workspace image) | exact version in `templates/docker/versions.tf`; `h1:`/`zh:` hashes for linux amd64 and arm64 in the committed `.terraform.lock.hcl`, enforced with `tofu init -lockfile=readonly` (**build**); regenerate with `make tofu-lock` |

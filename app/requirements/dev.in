@@ -1,0 +1,6 @@
+# Test and lint tools, compiled together with the server packages so versions agree.
+# Regenerate dev.txt with `make app-lock`.
+-r server.in
+pytest==9.2.0
+pytest-django==4.14.0
+ruff==0.17.8

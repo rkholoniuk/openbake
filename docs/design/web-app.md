@@ -1,6 +1,11 @@
 # Web app: architecture and build plan (CP0, CP1)
 
-Status: **proposal**, revised after review. This note covers the first two steps of the
+Status: **proposal**, revised after review. **Partly replaced by [ui-roadmap.md](ui-roadmap.md)
+(2026-12-23):** Django instead of FastAPI; a Compose stack with Postgres and a separate Docker
+executor, started by `make start`, instead of `make ui` with one service and SQLite; one admin
+account with a second factor instead of the login link. Section 1 of ui-roadmap.md lists exactly
+which parts of this note still apply and which are historical. The text below is unchanged except
+for test names. This note covers the first two steps of the
 [control-plane proposal](control-plane.md) (section 11): **CP0**, a Python core and CLI that
 take over from `scripts/workspace.sh`, and **CP1**, a local web UI for workspaces started with
 `make ui`. It also fixes the shape that CP2 and later (runs, servers, gates) build on. The UI
@@ -291,8 +296,8 @@ All of them become `make ci` steps and CI jobs (AGENTS.md: CI is a thin wrapper 
 
 | # | Task | Check | Days |
 |---|---|---|---|
-| W0 | **Spike:** a minimal runner (Ubuntu 24.04, Python, OpenTofu, docker CLI + buildx, openssh, `ws-runner-init`) and `scripts/host-facts.sh`. `workspace.sh` learns to take the `OPENBAKE_*` facts when they are set (unset on the default path, so nothing changes there) and runs inside the runner with the 5.1 contract **and** the hardened settings (`read_only`, `cap_drop: ALL`, `no-new-privileges`) | `tests/workspace.sh` passes on every setup in 5.4 that is available (Linux, rootless, Docker Desktop, Colima, OrbStack), including `ensure_env_file`'s `chmod` on VM file shares; SQLite with `journal_mode=DELETE` on each share; `ssh://` by hand; findings written into this note | 3.5 |
-| W1 | Runner as a bake target with pins (base by digest, tool versions plus sha256 where the existing pins live, `versions.yml` once T3 lands); supply-chain policy rows for new sources (PyPI packages through `uv.lock`, the docker static binaries, htmx); `app/` skeleton, `ruff`, `make test-app`, CI jobs | image builds, smokes and scans; OSV reads `uv.lock`; `make ci` green | 2 |
+| W0 | **Spike:** a minimal runner (Ubuntu 24.04, Python, OpenTofu, docker CLI + buildx, openssh, `ws-runner-init`) and `scripts/host-facts.sh`. `workspace.sh` learns to take the `OPENBAKE_*` facts when they are set (unset on the default path, so nothing changes there) and runs inside the runner with the 5.1 contract **and** the hardened settings (`read_only`, `cap_drop: ALL`, `no-new-privileges`) | `tests/workspace.sh` passes on every setup in 5.4 that is available (Linux, rootless, Docker Desktop, Colima, OrbStack), including `ensure_env_file`'s `chmod` on VM file shares; `ssh://` by hand; findings written into this note | 3.5 |
+| W1 | Runner as a bake target with pins (base by digest, tool versions plus sha256 where the existing pins live, `versions.yml` once T3 lands); supply-chain policy rows for new sources (PyPI packages through `uv.lock`, the docker static binaries, htmx); `app/` skeleton, `ruff`, `make app-test`, CI jobs | image builds, smokes and scans; OSV reads `uv.lock`; `make ci` green | 2 |
 | W2 | Core: host facts, state paths, locks, env file (keys only), Docker helpers | unit tests | 2 |
 | W3 | Core: `up` (OpenTofu in-process, ownership checks, `REPO=` clone with cancel), `stop`, `down`, `ls`, `shell`, `password`; JSON logs | unit tests; output matches `workspace.sh` | 4 |
 | W4 | CLI behind `WS_CLI=py` (default stays `workspace.sh`); phase 1 design 6.1, 6.4 and 6.8 and the decision log updated in the same PR | `tests/workspace.sh` passes unchanged with both CLIs on the 5.4 setups; `ssh://` by hand from Linux and a Mac | 2 |
