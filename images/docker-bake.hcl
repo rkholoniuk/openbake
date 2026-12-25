@@ -13,7 +13,7 @@
 variable "WS_REGISTRY" { default = "" }             # empty = local image names only
 variable "WS_TAG" { default = "local" }
 variable "WS_PLATFORMS" { default = "" }            # empty = this machine's platform
-variable "WS_BASE_IMAGE" { default = "ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5" }  # digest-pinned
+variable "WS_BASE_IMAGE" { default = "ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09" }  # digest-pinned
 
 # Per-version overrides (spike mechanism; replaced by versions.yml + WS_EXTRA_VARS in M3).
 # Empty means "use the role default". Lists are JSON.

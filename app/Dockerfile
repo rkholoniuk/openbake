@@ -2,7 +2,7 @@
 # run from it. Build context is the repo root (images/docker-bake.hcl target `server`).
 
 # Same pinned base as the workspace images (images/Dockerfile).
-ARG BASE_IMAGE=ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5
+ARG BASE_IMAGE=ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
 FROM ${BASE_IMAGE} AS server
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8 \

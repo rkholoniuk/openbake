@@ -10,10 +10,10 @@
 # Every apply.sh call passes -e ws_target=image: roles behave differently on
 # real machines (ws_target=host, see docs/design/phase1-design.md 6.3).
 
-# Pinned by digest (multi-arch index, Docker Hub 2026-11-12). Bumped by a reviewed
+# Pinned by digest (multi-arch index, Docker Hub 2026-12-25). Bumped by a reviewed
 # commit (Renovate from M3); weekly `make refresh` still applies security updates
 # on top through `apt-get upgrade` in the os stage.
-ARG BASE_IMAGE=ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5
+ARG BASE_IMAGE=ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 # Set by BuildKit; used to pick per-architecture downloads (scan stage).
 ARG TARGETARCH
 # Global so the `custom` stage can start FROM any curated stage (minimal, devbox, data, agent).
