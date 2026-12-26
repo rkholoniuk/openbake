@@ -263,6 +263,39 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 ENV TF_IN_AUTOMATION=1 CHECKPOINT_DISABLE=1
 ENTRYPOINT ["tofu"]
 
+# runner: the phase 1 runner (design 6.8; web-app.md 5.1, docs/design/implementation-plan.md S1).
+# OpenTofu from the tofu stage, plus the Docker CLI with buildx and openssh-client (from tofu).
+# The Docker binaries come from Docker's signed apt repository: its key is pinned by sha256
+# (fingerprint 9DC8 5822 9FC7 DD38 854A E2D8 8D81 803C 0EBF CD88), apt checks the Release
+# signature and package hashes, and the versions are exact. Only the client binaries are
+# unpacked (`apt-get download`, no maintainer scripts), so no daemon enters the image. Ubuntu's
+# own docker.io and docker-buildx are built with an older Go and fail the Trivy gate.
+FROM tofu AS runner
+ARG DOCKER_CLI_VERSION=5:29.10.2-1~ubuntu.24.04~noble
+ARG DOCKER_BUILDX_VERSION=0.39.1-1~ubuntu.24.04~noble
+ADD --chmod=0644 --checksum=sha256:1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570 \
+    https://download.docker.com/linux/ubuntu/gpg /etc/apt/keyrings/docker.asc
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    echo "deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" \
+      > /etc/apt/sources.list.d/docker.list \
+ && apt-get update \
+ && mkdir /tmp/debs && cd /tmp/debs && chown _apt /tmp/debs \
+ && apt-get download "docker-ce-cli=$DOCKER_CLI_VERSION" "docker-buildx-plugin=$DOCKER_BUILDX_VERSION" \
+ && dpkg-deb -x docker-ce-cli_*.deb cli && dpkg-deb -x docker-buildx-plugin_*.deb buildx \
+ && install -m 0755 cli/usr/bin/docker /usr/local/bin/docker \
+ && install -D -m 0755 buildx/usr/libexec/docker/cli-plugins/docker-buildx \
+      /usr/local/lib/docker/cli-plugins/docker-buildx \
+ && cd / && rm -rf /tmp/debs /etc/apt/sources.list.d/docker.list /etc/apt/keyrings/docker.asc \
+      /var/lib/apt/lists/*docker* \
+ && docker --version && docker buildx version
+COPY --chmod=0755 runner/ws-runner-init /usr/local/bin/ws-runner-init
+COPY --chmod=0755 runner/ssh /usr/local/bin/ssh
+# Unbuffered: the core's JSON log lines (web-app.md 3.4) reach the executor one by one, not
+# all at exit (S1 spike: buffered output arrived only when the process ended).
+ENV HOME=/tmp/ws-home DOCKER_CONFIG=/tmp/ws-home/.docker PYTHONUNBUFFERED=1
+ENTRYPOINT ["/usr/local/bin/ws-runner-init"]
+CMD ["bash"]
+
 FROM trivy-${TARGETARCH} AS scan
 RUN tar -xzf /tmp/trivy.tgz -C /usr/local/bin trivy && rm /tmp/trivy.tgz && trivy --version
 COPY --from=osv /usr/local/bin/osv-scanner /usr/local/bin/osv-scanner

@@ -184,11 +184,29 @@ S1 checks the other Docker setups for the same problem.
 | DB | none beyond S0 |
 | Done when | the runner builds, smokes and scans in CI; spike findings written into this note with dates and setups; estimates redone; anything not reached listed |
 
-### S2. Python core and CLI (R2–R4) — 8 days
+**Status 2026-12-26: R1 built, spike partly done.**
+
+| Layer | Built |
+|---|---|
+| SVC | `runner` stage in `images/Dockerfile` (bake target `runner`, `ws-runner:local`) on the `tofu` stage: OpenTofu, openssh-client with a fixed-path `ssh` wrapper (`runner/ssh`) that reads the caller's config and known_hosts, Python, and the Docker CLI 29.10.2 with buildx 0.39.1 unpacked from Docker's signed apt repository (key by sha256, exact versions, client binaries only); `runner/ws-runner-init`; `PYTHONUNBUFFERED=1`. `scripts/host-facts.sh` prints the facts of web-app.md 3.1 plus the local endpoint, the socket, run-as and socket group, and refuses an endpoint URL with a password; `--local` prints only the local endpoint, for the stack. `scripts/runner.sh` runs the image ID its build reported (`--pull=never`) with the 5.1 contract (same-path mounts, facts as an env file, read-only root, tmpfs `/tmp`, `cap_drop: ALL`, `no-new-privileges`, `--init` with `TINI_KILL_PROCESS_GROUP=1`, stdin always attached and a terminal only with one). `workspace.sh` takes the facts only with `OPENBAKE_IN_RUNNER=1` and is unchanged otherwise; `make up … WS_RUNNER=1` runs it in the runner. `stack.sh` takes its local endpoint from `host-facts.sh --local` (a remote `DOCKER_HOST` of any transport is ignored, `npipe://` accepted) and records it in `.state/stack/facts.env` |
+| Tests | `make runner-test` (CI job `app`): facts complete, a remote `DOCKER_HOST` kept apart from the local daemon, and a password in it refused and not echoed; tools present; root mounted read-only, no capabilities, no new privileges, the expected uid; the build's image ID run under a `WS_REGISTRY` override; piped stdin; exported `OPENBAKE_*` values ignored on the host; `ssh -G` in the runner reads a synthetic config and known_hosts; the daemon and buildx reachable through the socket; `make ls` sees the same state from host and runner; all three log lines arrive as written and the producer exits 0. `stack-test` adds a `tcp://` `DOCKER_HOST` and one with a password to the selector cases. `make scan-stack` scans the runner. CI job `images` adds `make test-workspace PROFILE=devbox WS_RUNNER=1` on amd64 and arm64 |
+
+Spike findings (2026-12-26):
+
+| Setup | Result |
+|---|---|
+| Colima 0.10.3, `vz` VM with `sshfs` mounts, macOS arm64, Docker 29.5.2 | host path 60 of 60 checks, again after the second review fixes; through the runner 60 of 60 in one run and 59 of 60 in four others, the last after the second review fixes. The failures are reads of a file the test had just moved on the host (`workspace.tfvars.json`, `ID`): `sshfs` caches attributes, so the runner saw a file that was gone. `stored()` now treats a vanished file as absent; the remaining cases need `mountType: virtiofs`, which was not tried because it restarts the VM |
+| Signals | Ctrl-C through `docker run --init` reached only tini's child, so a `docker exec` clone in the workspace ran on (2 checks failed); fixed with `TINI_KILL_PROCESS_GROUP=1` |
+| Log streaming | Python's default buffering delivered all lines at exit (3 lines at 3.5 s); unbuffered they arrive 1 s apart. The runner sets `PYTHONUNBUFFERED=1`; `runner-test` checks it |
+| Image scan | Ubuntu's `docker.io` and `docker-buildx` are built with Go 1.24.4 and fail the Trivy gate (CVE-2025-68121, gRPC CVE-2026-33186 and CVE-2026-37236); Docker's repository builds pass |
+
+Not reached, carried forward: an actual executor job streaming its log (only the transport from a process in the runner was measured); Linux amd64 and arm64 through the runner (the CI step runs on the next push); the SSH agent through the runner to a tool container; rootless Docker; Docker Desktop; OrbStack; Colima with `virtiofs`; `ssh://` from Linux and macOS (mounts are wired, no remote host was available); the throwaway passkey and TOTP pages per browser (FE and API rows), which need a browser session. Estimates: S2a gains half a day for VM file-share reads (retry or tolerate a vanished file at every read of state), so the CP1 total becomes 47.5; the rest are unchanged until the setups above are run.
+
+### S2. Python core and CLI (R2–R4) — 8.5 days
 
 | Sub-slice | SVC tasks | Tests | Days |
 |---|---|---|---|
-| S2a | core: host facts, state paths, per-workspace locks, env file (keys only), Docker helpers | unit tests with Docker faked | 2 |
+| S2a | core: host facts, state paths, per-workspace locks, env file (keys only), Docker helpers; reads of state that tolerate a VM file share's stale attributes (S1) | unit tests with Docker faked | 2.5 |
 | S2b | core: `up` (OpenTofu, ownership checks, `REPO=` clone with cancel), `stop`, `down`, `ls`, `shell`, `password`; JSON logs (web-app.md 3.4) | unit tests; output matches `workspace.sh` | 4 |
 | S2c | CLI behind `WS_CLI=py`; phase 1 design 6.1, 6.4, 6.8 and the decision log updated | `tests/workspace.sh` unchanged, with both CLIs | 2 |
 
@@ -356,12 +374,12 @@ Deferred and outside the total: R9 (delete `workspace.sh`, after T5) and R11 (Dj
 | Slices | Days | R tasks |
 |---|---|---|
 | S0, S1 | 7 | R0, R1 |
-| S2, S3 | 8.5 | R2–R4b |
+| S2, S3 | 9 | R2–R4b |
 | S4 | 4 | R5 |
 | S5–S11 | 17 | R6, R7, R8 |
 | S12 | 4 | R10 |
 | S13, S14, S15 | 6.5 | R12, R13, R14 |
-| **CP1 total** | **47** | |
+| **CP1 total** | **47.5** | |
 
 ## 8. CP2 slices (outline, estimated with CP2)
 

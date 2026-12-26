@@ -30,6 +30,16 @@ if context_host=$(env -u DOCKER_HOST bash scripts/stack.sh docker-host 2> /dev/n
 elif env -u DOCKER_HOST DOCKER_HOST=ssh://nobody@192.0.2.1 bash scripts/stack.sh docker-host > /dev/null 2>&1; then
   fail "a remote DOCKER_HOST was accepted without a local context to fall back to"
 fi
+# Any remote transport, not only ssh://, leaves the stack on the local daemon.
+if [[ -n "${context_host:-}" ]]; then
+  [[ "$(env -u DOCKER_HOST DOCKER_HOST=tcp://192.0.2.1:2376 bash scripts/stack.sh docker-host 2> /dev/null)" == "$context_host" ]] ||
+    fail "a tcp:// DOCKER_HOST stopped the stack from using the local context"
+fi
+# An endpoint URL with a password is refused and never echoed.
+if out=$(env -u DOCKER_HOST DOCKER_HOST=ssh://nobody:openbake-pw-sentinel@192.0.2.1 bash scripts/stack.sh docker-host 2>&1); then
+  fail "a DOCKER_HOST with a password was accepted"
+fi
+[[ "$out" != *openbake-pw-sentinel* ]] || fail "the password in DOCKER_HOST was echoed"
 if env -u DOCKER_HOST DOCKER_CONTEXT=openbake-test-no-such-context bash scripts/stack.sh docker-host > /dev/null 2>&1; then
   fail "an unknown Docker context was accepted"
 fi

@@ -32,19 +32,45 @@ case $cmd in
 esac
 
 # --- endpoint and state ------------------------------------------------------
-endpoint=$(bash "$repo_root/scripts/docker-endpoint.sh") || die "can't resolve the Docker endpoint (is Docker running?)"
+# Host facts (scripts/host-facts.sh, docs/design/web-app.md 3.1) are used only when
+# scripts/runner.sh started this in the runner (OPENBAKE_IN_RUNNER=1), where the endpoint, HOME,
+# OS and socket look different. On the host, exported OPENBAKE_* values are ignored.
+facts=
+if [ "${OPENBAKE_IN_RUNNER:-}" = 1 ]; then
+  [ -n "${OPENBAKE_HOST_ID:-}" ] || die "the runner started without host facts"
+  facts=1
+fi
+if [ -n "$facts" ]; then
+  endpoint=$OPENBAKE_ENDPOINT
+  host_home=$OPENBAKE_HOME
+  # shellcheck disable=SC2153 # set by scripts/host-facts.sh
+  host_os=$OPENBAKE_HOST_OS
+else
+  endpoint=$(bash "$repo_root/scripts/docker-endpoint.sh") || die "can't resolve the Docker endpoint (is Docker running?)"
+  host_home=$HOME
+  host_os=$(uname -s)
+fi
+# An endpoint URL with a password (any scheme case) is refused without echoing it: make ls
+# and every message print the endpoint.
+[[ ! "$endpoint" =~ ^[^@]*:[^@/]*@ ]] || die "the Docker endpoint carries a password; use an SSH key or agent instead"
 case $endpoint in
   unix://*) kind=local ;;
   ssh://*) kind=ssh ;;
-  *) die "Docker endpoint '$endpoint' is not supported; use a local socket or DOCKER_HOST=ssh://user@host" ;;
+  *)
+    # Only a well-formed scheme is printed; anything else (ssh:/user:pw@host) is never echoed.
+    scheme=unrecognised
+    [[ "$endpoint" =~ ^([A-Za-z][A-Za-z0-9+.-]*):// ]] && scheme="${BASH_REMATCH[1]}://"
+    die "the Docker endpoint's transport ($scheme) is not supported; use a local socket or DOCKER_HOST=ssh://user@host"
+    ;;
 esac
 
 sha12() {
   if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi | cut -c1-12
 }
 host_id="$kind-$(printf '%s' "$endpoint" | sha12)"
+[ -z "$facts" ] || [ "$host_id" = "$OPENBAKE_HOST_ID" ] || die "host facts do not match the endpoint ($OPENBAKE_HOST_ID, $host_id)"
 state_root=$repo_root/.state/$host_id
-env_dir=$HOME/.config/ws/$host_id
+env_dir=$host_home/.config/ws/$host_id
 
 prefix=${WS_REGISTRY:+$WS_REGISTRY/}
 tag=${WS_TAG:-local}
@@ -63,7 +89,16 @@ env_file=$env_dir/$name.env
 
 stored() { # stored <key>: a string value from this workspace's tfvars
   [ -f "$tfvars" ] || return 0
-  sed -n "s/^  \"$1\": \"\(.*\)\",\{0,1\}\$/\1/p" "$tfvars"
+  local pattern="s/^  \"$1\": \"\(.*\)\",\{0,1\}\$/\1/p" out err
+  if ! out=$(sed -n "$pattern" "$tfvars" 2>&1); then
+    err=$out
+    # In the runner only: a file the host has just moved away can still pass the test above
+    # (a VM file share's attribute cache), so "no such file" there means absent. Anything
+    # else, such as a permission error, stops the command.
+    if [ -n "$facts" ] && [[ $err == *"No such file or directory"* ]]; then return 0; fi
+    die "cannot read $tfvars: $err"
+  fi
+  printf '%s\n' "$out"
 }
 
 # --- ssh endpoints -----------------------------------------------------------
@@ -102,19 +137,31 @@ ensure_tofu_image() {
     || die "building the OpenTofu tool image failed (docker buildx bake tofu)"
 }
 
+# Whether the caller has ~/.ssh/<file>. In the runner the host's home is not mounted; the
+# runner's fixed-path copies (runner/ssh) tell, while the tool container still gets the host path.
+ssh_file_present() {
+  if [ -n "$facts" ]; then [ -f "/run/openbake/ssh/$1" ]; else [ -f "$host_home/.ssh/$1" ]; fi
+}
+
 tofu_args=()
 setup_tofu() {
   local vm_backed=0 rootless=0 sock gid ssh_opts passwd
   # These describe the local daemon, which runs the tool container (also for ssh://).
-  if [ "$(uname -s)" = Darwin ] || "${tool_docker[@]}" info -f '{{.OperatingSystem}}' 2> /dev/null | grep -q 'Docker Desktop'; then
-    vm_backed=1 # the daemon runs in a VM: its socket there is /var/run/docker.sock
-  fi
-  if "${tool_docker[@]}" info -f '{{.SecurityOptions}}' 2> /dev/null | grep -q rootless; then
-    rootless=1
+  if [ -n "$facts" ]; then
+    vm_backed=$OPENBAKE_VM_BACKED
+    rootless=$OPENBAKE_ROOTLESS
+  else
+    if [ "$host_os" = Darwin ] || "${tool_docker[@]}" info -f '{{.OperatingSystem}}' 2> /dev/null | grep -q 'Docker Desktop'; then
+      vm_backed=1 # the daemon runs in a VM: its socket there is /var/run/docker.sock
+    fi
+    if "${tool_docker[@]}" info -f '{{.SecurityOptions}}' 2> /dev/null | grep -q rootless; then
+      rootless=1
+    fi
   fi
   if [ "$kind" = local ]; then
     sock=${endpoint#unix://}
     [ "$vm_backed" = 1 ] && sock=/var/run/docker.sock
+    [ -n "$facts" ] && sock=$OPENBAKE_SOCKET
     tofu_args+=(-v "$sock:/var/run/docker.sock" -e DOCKER_HOST=unix:///var/run/docker.sock)
   else
     # The Docker provider runs `ssh` in the tool container: give it the caller's
@@ -122,16 +169,21 @@ setup_tofu() {
     # from the user database, not $HOME) and the SSH agent; key files stay out.
     tofu_args+=(-e "DOCKER_HOST=$endpoint")
     ssh_opts='"-o","BatchMode=yes"'
-    if [ -f "$HOME/.ssh/known_hosts" ]; then
-      tofu_args+=(-v "$HOME/.ssh/known_hosts:/tmp/.ssh/known_hosts:ro")
+    if ssh_file_present known_hosts; then
+      tofu_args+=(-v "$host_home/.ssh/known_hosts:/tmp/.ssh/known_hosts:ro")
       ssh_opts+=',"-o","UserKnownHostsFile=/tmp/.ssh/known_hosts"'
     fi
-    if [ -f "$HOME/.ssh/config" ]; then
-      tofu_args+=(-v "$HOME/.ssh/config:/tmp/.ssh/config:ro")
+    if ssh_file_present config; then
+      tofu_args+=(-v "$host_home/.ssh/config:/tmp/.ssh/config:ro")
       ssh_opts+=',"-F","/tmp/.ssh/config"'
     fi
     tofu_args+=(-e "TF_VAR_docker_ssh_opts=[$ssh_opts]")
-    if [ "$(uname -s)" = Darwin ]; then
+    if [ -n "$facts" ]; then
+      # The agent's path as the daemon sees it, not the runner's own mount of it.
+      if [ -n "${OPENBAKE_SSH_AGENT_SOURCE:-}" ]; then
+        tofu_args+=(-v "$OPENBAKE_SSH_AGENT_SOURCE:/run/ssh-agent.sock" -e SSH_AUTH_SOCK=/run/ssh-agent.sock)
+      fi
+    elif [ "$host_os" = Darwin ]; then
       # Docker Desktop and OrbStack forward the macOS agent here (Colima: not by default).
       tofu_args+=(-v /run/host-services/ssh-auth.sock:/run/ssh-agent.sock -e SSH_AUTH_SOCK=/run/ssh-agent.sock)
     elif [ -n "${SSH_AUTH_SOCK:-}" ]; then
@@ -148,7 +200,7 @@ setup_tofu() {
     printf 'root:x:0:0:root:/root:/bin/sh\nws:x:%s:%s:ws:/tmp:/bin/sh\n' "$(id -u)" "$(id -g)" > "$passwd"
     tofu_args+=(-v "$passwd:/etc/passwd:ro")
     if [ "$kind" = local ]; then
-      gid=$(stat -c %g "$sock")
+      if [ -n "$facts" ]; then gid=$OPENBAKE_SOCKET_GID; else gid=$(stat -c %g "$sock"); fi
       tofu_args+=(--group-add "$gid")
     fi
   fi
@@ -253,7 +305,7 @@ EOF
     )
     echo "Created $env_file (PASSWORD generated; see make password NAME=$name)."
   fi
-  chmod 700 "$HOME/.config/ws" "$env_dir"
+  chmod 700 "$host_home/.config/ws" "$env_dir"
   chmod 644 "$env_file"
   if [ "$kind" = ssh ]; then
     local rdir
@@ -279,10 +331,16 @@ cmd_up() {
 
   # IMAGE, BIND and WS_ENV default to what the workspace last ran with, so
   # `make up NAME=x` brings back the same workspace; a profile change resets IMAGE.
+  # A standalone assignment, so a failed read stops here instead of falling back to the
+  # profile image inside a test.
+  saved_image=
+  if [ -z "${WS_IMAGE:-}" ] && [ "$profile" = "$prev_profile" ]; then
+    saved_image=$(stored image_ref)
+  fi
   if [ -n "${WS_IMAGE:-}" ]; then
     image_ref=$WS_IMAGE
-  elif [ "$profile" = "$prev_profile" ] && [ -n "$(stored image_ref)" ]; then
-    image_ref=$(stored image_ref)
+  elif [ -n "$saved_image" ]; then
+    image_ref=$saved_image
   else
     image_ref=${prefix}ws-$profile:$tag
   fi
@@ -437,7 +495,12 @@ cmd_ls() {
   fi
   printf '%-24s %-10s %-10s %-8s %s\n' NAME PROFILE CONTAINER VOLUME STATE
   for n in $names; do
-    profile=$(sed -n 's/^  "profile": "\(.*\)",$/\1/p' "$state_root/$n/workspace.tfvars.json" 2> /dev/null)
+    # Another checkout's workspace has no tfvars here; a file that exists but can't be read stops.
+    profile=
+    if [ -e "$state_root/$n/workspace.tfvars.json" ]; then
+      profile=$(sed -n 's/^  "profile": "\(.*\)",$/\1/p' "$state_root/$n/workspace.tfvars.json") ||
+        die "cannot read $state_root/$n/workspace.tfvars.json"
+    fi
     cstate=$(docker container inspect -f '{{.State.Status}}' "ws-$n" 2> /dev/null || echo -)
     if docker volume inspect "ws-$n-home" > /dev/null 2>&1; then vstate=yes; else vstate=-; fi
     if [ -d "$state_root/$n" ]; then

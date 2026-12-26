@@ -24,22 +24,17 @@ reserved=(OPENBAKE_INSTALLATION OPENBAKE_PORT OPENBAKE_ORIGIN OPENBAKE_SERVER_IM
 
 die() { echo "stack: $*" >&2; exit 1; }
 
-# Resolve one local endpoint (unix:// or npipe://) and pin every later call to it.
+# The local endpoint comes from the host facts (scripts/host-facts.sh, web-app.md 3.1): a local
+# DOCKER_HOST, else the selected context, which must be local. Every later call is pinned to it.
 resolve_local_docker() {
-  local endpoint=""
-  if [[ -n "${DOCKER_HOST:-}" ]]; then
-    if [[ "$DOCKER_HOST" == unix://* || "$DOCKER_HOST" == npipe://* ]]; then
-      endpoint=$DOCKER_HOST
-    else
-      echo "stack: DOCKER_HOST names a remote daemon; the stack uses the local one instead" >&2
-    fi
-  fi
-  if [[ -z "$endpoint" ]]; then
-    local context=${DOCKER_CONTEXT:-}
-    endpoint=$(env -u DOCKER_HOST docker ${context:+--context "$context"} context inspect \
-      --format '{{.Endpoints.docker.Host}}' 2> /dev/null) || die "cannot read the Docker context"
-    [[ "$endpoint" == unix://* || "$endpoint" == npipe://* ]] ||
-      die "the selected Docker context is not a local daemon; select a local context first"
+  # --local: only the stack's daemon, so a remote or unsupported workspace endpoint never stops
+  # start, stop or status.
+  host_facts=$(bash "$repo/scripts/host-facts.sh" --local) || die "cannot detect the local Docker endpoint (scripts/host-facts.sh)"
+  local endpoint
+  endpoint=$(sed -n 's/^OPENBAKE_LOCAL_ENDPOINT=//p' <<< "$host_facts")
+  [[ "$endpoint" == unix://* || "$endpoint" == npipe://* ]] || die "the host facts name no local Docker endpoint"
+  if [[ -n "${DOCKER_HOST:-}" && "$DOCKER_HOST" != "$endpoint" ]]; then
+    echo "stack: DOCKER_HOST names a remote daemon; the stack uses the local one instead" >&2
   fi
   export DOCKER_HOST=$endpoint
   unset DOCKER_CONTEXT
@@ -132,6 +127,11 @@ start() {
   printf 'OPENBAKE_INSTALLATION=%s\nOPENBAKE_PORT=%s\nOPENBAKE_ORIGIN=%s\nOPENBAKE_SERVER_IMAGE=%s\n' \
     "$installation_id" "$port" "$origin" "$image" > "$tmp"
   mv "$tmp" "$state/compose.env"
+  # The local facts this start used (ui-roadmap.md 4.3 step 1); no secrets. The executor's
+  # workspace facts are added with it (S6).
+  tmp=$(mktemp "$state/facts.env.XXXXXX")
+  printf '%s\n' "$host_facts" > "$tmp"
+  mv "$tmp" "$state/facts.env"
   compose up --detach --wait --remove-orphans
   echo "stack: $(project) is up at $origin"
 }

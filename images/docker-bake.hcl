@@ -124,6 +124,13 @@ target "tofu" {
   tags     = [image("tofu")]
 }
 
+# The phase 1 runner (design 6.8). Built locally as ws-runner:<tag> until T9/T10 publish it.
+target "runner" {
+  inherits = ["_common"]
+  target   = "runner"
+  tags     = [image("runner")]
+}
+
 # Control-plane server (docs/design/implementation-plan.md S0). Local name only until T9
 # publishes it.
 target "server" {

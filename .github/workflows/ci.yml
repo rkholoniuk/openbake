@@ -47,6 +47,8 @@ jobs:
         run: make app-test
       - name: make stack-test
         run: make stack-test
+      - name: make runner-test
+        run: make runner-test
       - name: make scan-stack
         run: make scan-stack
 
@@ -96,6 +98,10 @@ jobs:
       # make up/stop/down with REPO= against this runner's Docker daemon.
       - name: Workspace lifecycle
         run: make test-workspace PROFILE=devbox
+
+      # The same lifecycle through the ws-runner image (implementation-plan.md S1 spike).
+      - name: Workspace lifecycle through the runner
+        run: make test-workspace PROFILE=devbox WS_RUNNER=1
 
       # Re-apply each image's roles with --check --diff: must report changed=0.
       # Blocking for CHECK_BLOCKING, warnings for CHECK_REPORT_ONLY (Makefile),

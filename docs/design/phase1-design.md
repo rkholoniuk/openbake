@@ -565,34 +565,54 @@ an issue titled `[rescan] ws-<p> <ID>` unless an open issue with that title alre
 
 ### 6.8 Runner: Docker is the only prerequisite
 
-**Contents.** `ws-runner` is built from `runner/Dockerfile`, with every version pinned in
-`versions.yml`:
-- Ubuntu 24.04;
-- ansible-core 2.21.6, the newest line that runs on Ubuntu 24.04's Python 3.12;
-- OpenTofu;
-- Docker CLI with buildx;
-- Trivy and OSV-Scanner;
-- openssh-client.
+**Contents.** `ws-runner` is the `runner` stage of `images/Dockerfile` (bake target `runner`),
+built on the `tofu` stage so OpenTofu's pins live in one place; versions move to `versions.yml`
+with T3. The Docker CLI and buildx are the client binaries unpacked from `docker-ce-cli` and
+`docker-buildx-plugin` in Docker's signed apt repository (key pinned by sha256, exact versions,
+no maintainer scripts), without the daemon; Ubuntu's own `docker.io` is built with an older Go
+and fails the Trivy gate. Built locally until T9/T10 publish it (implementation-plan.md S1);
+`scripts/runner.sh` runs the image ID its build reported, never a tag or a pull. Contents:
+- Ubuntu 24.04, Python 3.12, OpenTofu, the Docker CLI with buildx, openssh-client with a
+  fixed-path `ssh` wrapper (below). **Built in S1.**
+- ansible-core 2.21.6, Trivy and OSV-Scanner. **T10**, with routing every target through the
+  runner.
 
-`make` runs every target in it unless `NATIVE=1`, which uses tools from `bootstrap.sh`.
+In S1 only the workspace targets run in it, and only with `WS_RUNNER=1`. `make` running every
+target in it, with `NATIVE=1` for tools from `bootstrap.sh`, is T10.
 
-**Start-up (`runner/ws-runner-init`).** It runs as the caller's uid/gid, plus the Docker socket's
-group when the socket is mounted, and:
-- writes a passwd/group entry for that uid, which OpenSSH needs;
-- sets `HOME=/tmp/ws-home`, which Ansible and OpenTofu use for temp files and caches;
+**Start-up (`runner/ws-runner-init`).** The runner runs with a read-only root file system, a
+tmpfs on `/tmp`, all capabilities dropped and `no-new-privileges`, as the caller's uid/gid plus
+the Docker socket's group on a native Linux daemon, and as root on VM-backed and rootless
+daemons (web-app.md 5.2). `scripts/runner.sh` starts it with `--init`, the host facts from
+`scripts/host-facts.sh` and `TINI_KILL_PROCESS_GROUP=1`, so Ctrl-C reaches every process in the
+runner as it would on the host. The init script:
+- sets `HOME=/tmp/ws-home` and `DOCKER_CONFIG` below it, which Ansible, OpenTofu and buildx use
+  for temp files and caches;
 - execs the command.
+
+The passwd entry OpenSSH needs for a native caller is written on the host
+(`.tools/runner-passwd-<uid>`, apart from the tool container's own `passwd-<uid>`) and
+bind-mounted read-only, so nothing writes `/etc` in the read-only root. Host facts are used
+only when `scripts/runner.sh` sets `OPENBAKE_IN_RUNNER=1`; exported `OPENBAKE_*` values on the
+host are ignored.
 
 **Mounts.**
 - **Same paths as on the machine:** the repo, `.state/` and `~/.config/ws/` are mounted at their
   host absolute paths, so bind-mount paths handed to the Docker daemon (`env_file_path`) are valid
   on the host.
-- **Docker socket:** the unix socket of the resolved Docker endpoint is mounted at
-  `/var/run/docker.sock`. On Docker Desktop for Mac this is `/var/run/docker.sock`, which Docker
-  Desktop provides. `ssh://` endpoints are passed through as `DOCKER_HOST` instead.
-- **SSH agent:** on Linux, `$SSH_AUTH_SOCK`; on Docker Desktop for Mac,
-  `/run/host-services/ssh-auth.sock`. `~/.ssh/known_hosts` is mounted read-only.
+- **Docker socket:** the local daemon's socket is always mounted at `/var/run/docker.sock`
+  (`/var/run/docker.sock` inside the VM on VM-backed daemons). For an `ssh://` workspace
+  endpoint it is still mounted, because the runner starts its OpenTofu tool container on the
+  local daemon; the remote endpoint is passed as `DOCKER_HOST`.
+- **SSH agent:** on Linux, `$SSH_AUTH_SOCK`, required to be a socket; on a Mac,
+  `/run/host-services/ssh-auth.sock` (Docker Desktop and OrbStack; Colima does not forward it by
+  default). The same host path is handed to the tool container (`OPENBAKE_SSH_AGENT_SOURCE`).
+- **SSH config:** `~/.ssh/config` and `~/.ssh/known_hosts` are mounted read-only at
+  `/run/openbake/ssh/`, and the runner's `ssh` wrapper passes them to OpenSSH, which would
+  otherwise read the passwd entry's home. Key files never enter the runner.
 
-**Network.**
+**Network** (T10; in S1 the runner uses the default network, as the workspace targets need no
+host loopback).
 - On Linux, `--network host`, so `127.0.0.1` inside the runner is the machine itself.
 - On Docker Desktop, the default network. Checks against the machine's ports use
   `host.docker.internal`.

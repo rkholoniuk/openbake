@@ -195,8 +195,10 @@ docker run --rm --init $(tty flags) --env-file <(scripts/host-facts.sh) \
 ```
 
 - `--init` (tini) forwards Ctrl-C and SIGTERM; Python is not PID 1.
-- `-i -t` only when stdin is a terminal (`make shell`, the `down` prompt, a clone's progress),
-  so `tests/workspace.sh`'s pty and SIGINT cases behave as today.
+- `-i` always, so piped input reaches `make shell` (the `down` prompt still needs a terminal or
+  `CONFIRM=yes`); `-t` only when stdin
+  and stdout are both terminals (`make shell`, the `down` prompt, a clone's progress), so
+  `tests/workspace.sh`'s pty and SIGINT cases behave as today (S1).
 - The socket mount, SSH agent paths (`$SSH_AUTH_SOCK` on Linux,
   `/run/host-services/ssh-auth.sock` on Docker Desktop and OrbStack) and `known_hosts`/`config`
   mounts are the ones `setup_tofu()` uses today and 6.8 specifies.

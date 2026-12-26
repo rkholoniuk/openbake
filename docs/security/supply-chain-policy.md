@@ -11,7 +11,7 @@ Background and sources: the research note that led to this policy (2026-11-15).
 ## 1. Scope
 
 OpenBake ships workspace images (`ws-minimal`, `ws-devbox`, `ws-data`, `ws-agent`), the Ansible
-roles that build them, and later a runner image. Report vulnerabilities as described in
+roles that build them, the `ws-runner` image (built locally until T9 publishes it), and the control-plane images in `app/` and `stack/`. Report vulnerabilities as described in
 [SECURITY.md](../../SECURITY.md).
 
 OpenBake is a non-commercial open-source project. Under the EU Cyber Resilience Act it is likely
@@ -25,7 +25,8 @@ SBOMs, this policy and a vulnerability process, which is why we keep them.
 | Docker Hub `ubuntu:24.04` | base image, also of the control-plane server image | multi-arch index digest in `images/Dockerfile` and `app/Dockerfile` |
 | Docker Hub `postgres` | the control plane's database (`stack/compose.yaml`) and its tests (`app/compose.test.yaml`) | version tag plus multi-arch index digest |
 | Ubuntu archive (signed) | apt packages, including nginx and OpenSSL for dashboard authentication | archive signatures; `apt-get upgrade` on every from-scratch build |
-| GitHub releases | mise, Neovim, code-server, yq, gh, Trivy, OSV-Scanner, actionlint, OpenTofu (`ws-tofu` tool image) | version + sha256 per architecture, checked against the release's checksum file or GitHub's asset digest; a version without a pinned checksum fails (**build**) |
+| Docker's apt repository `download.docker.com/linux/ubuntu` (signed) | the runner's Docker CLI and buildx plugin: client binaries unpacked from `docker-ce-cli` and `docker-buildx-plugin` fetched with `apt-get download`, no maintainer scripts and no daemon | repository key by sha256 in `images/Dockerfile` (fingerprint `9DC8 5822 9FC7 DD38 854A E2D8 8D81 803C 0EBF CD88`); Release signature and package hashes checked by apt; exact package versions (**build**). Ubuntu's `docker.io` is built with an older Go and fails the Trivy gate |
+| GitHub releases | mise, Neovim, code-server, yq, gh, Trivy, OSV-Scanner, actionlint, OpenTofu (`ws-tofu` tool image and `ws-runner`) | version + sha256 per architecture, checked against the release's checksum file or GitHub's asset digest; a version without a pinned checksum fails (**build**) |
 | npmjs.org | Codex and Claude Code CLIs and their dependencies | `ansible/roles/agents/files/package-lock.json` (registry, integrity and install scripts checked by `scripts/check-npm-lock.py`, **CI**), `npm ci --ignore-scripts` |
 | PyPI | ansible-core, lint tools, uv; data sample deps; the control plane's server and test packages (`app/requirements/`) | version + sha256 (`--require-hashes --only-binary :all:`); `uv.lock` (`uv sync --frozen --no-build`) |
 | mise (python-build-standalone, nodejs.org) | Python and Node | major/minor versions in role defaults, resolved at build time; `mise.lock` *(M3)* (gap, section 10) |

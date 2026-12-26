@@ -7,7 +7,7 @@
 #   make lint                        yamllint, profiles consistency, ansible-lint, --syntax-check, actionlint, zizmor, shellcheck
 #   make check [PROFILE=devbox]      re-apply an image's roles with --check: must report changed=0
 #   make scan [PROFILE=devbox]       Trivy (CRITICAL with a fix, secrets) + OSV (malicious packages) gate
-#   make ci [PROFILE=devbox]         everything CI runs, in the same order (lint, app-test, stack-test, image, smoke, check, scan)
+#   make ci [PROFILE=devbox]         everything CI runs, in the same order (lint, app-test, stack-test, runner-test, image, smoke, check, scan)
 #   make refresh [PROFILE=devbox]    rebuild from scratch (pinned base + today's security updates),
 #                                    then smoke, check and scan. A plain `make image` reuses cached layers.
 #   make custom FROM=agent ROLES=hello_custom [VARS='{"hello_custom_packages":["htop"]}']
@@ -21,14 +21,15 @@
 #   make down NAME=devbox [CONFIRM=yes]  delete container, home volume and state
 #   make ls | make shell NAME= | make password NAME=
 #   make test-template               tofu fmt/validate/test for templates/docker (no daemon needed)
-#   make test-workspace [PROFILE=devbox]  lifecycle test against the local daemon
+#   make test-workspace [PROFILE=devbox]  lifecycle test against the local daemon (WS_RUNNER=1: through ws-runner)
 #
 # Control plane (docs/design/implementation-plan.md; built locally, on the local daemon):
 #   make start [OPENBAKE_PORT=7080]  start the stack; prints its URL
 #   make stack-stop | stack-status | stack-logs
 #   make app-test                    pytest for app/ against a throwaway Postgres
 #   make stack-test                  start, restart and two installations on this daemon
-#   make scan-stack                  Trivy and OSV gates on the server and Postgres images
+#   make runner-test                 ws-runner smoke test: tools, hardening, host facts, socket
+#   make scan-stack                  Trivy and OSV gates on the server, runner and Postgres images
 #   make app-lock                    regenerate app/requirements/*.txt (3-day cooldown)
 #
 # Images are ws-<profile>:$(WS_TAG). Build settings are WS_* variables, see
@@ -45,13 +46,16 @@ WS_TAG      ?= local
 BAKE        := docker buildx bake -f images/docker-bake.hcl --load $(BAKE_ARGS)
 BAKE_NOLOAD := docker buildx bake -f images/docker-bake.hcl $(BAKE_ARGS)
 export WS_REGISTRY WS_TAG
+# Exported so tests/workspace.sh's own make calls (run without MAKEFLAGS) see it too.
+WS_RUNNER ?=
+export WS_RUNNER
 
 ref = $(if $(WS_REGISTRY),$(WS_REGISTRY)/)ws-$(1):$(WS_TAG)
 
 .DEFAULT_GOAL := help
 .PHONY: help image smoke lint check check-ci check-custom scan ci refresh custom prune-cache \
 	up stop down ls shell password test-template test-workspace tofu-lock \
-	start stack-stop stack-status stack-logs app-test stack-test scan-stack app-lock
+	start stack-stop stack-status stack-logs app-test stack-test scan-stack app-lock runner-test
 
 LINT_IMAGE    = $(call ref,lint)
 SCAN_IMAGE    = $(call ref,scan)
@@ -103,7 +107,7 @@ lint:
 	    echo "== actions pinned to commit SHAs"; \
 	    if grep -rnE "uses: *[^ ]+@" .github/workflows | grep -vE "@[0-9a-f]{40}( |$$)"; then \
 	      echo "unpinned action(s) above: pin to a full commit SHA" >&2; exit 1; fi; \
-	    echo "== shellcheck"; shellcheck images/smoke.sh tests/*.sh scripts/*.sh ansible/apply.sh .github/scripts/*.sh \
+	    echo "== shellcheck"; shellcheck images/smoke.sh tests/*.sh scripts/*.sh runner/ws-runner-init runner/ssh ansible/apply.sh .github/scripts/*.sh \
 	      stack/postgres/entrypoint.sh \
 	      ansible/roles/base/files/ws-init ansible/roles/base/files/ws-info ansible/roles/base/files/ws-env.sh \
 	      ansible/roles/git/files/ws-repo ansible/roles/git/files/git-credential-ws'
@@ -125,10 +129,12 @@ ci:
 	$(MAKE) test-template
 	$(MAKE) app-test
 	$(MAKE) stack-test
+	$(MAKE) runner-test
 	$(MAKE) scan-stack
 	$(MAKE) image PROFILE="$(CI_SELECTED)"
 	$(MAKE) smoke PROFILE="$(CI_SELECTED)"
 	$(if $(filter devbox,$(CI_SELECTED)),$(MAKE) test-workspace PROFILE=devbox)
+	$(if $(filter devbox,$(CI_SELECTED)),$(MAKE) test-workspace PROFILE=devbox WS_RUNNER=1)
 	$(MAKE) check-ci PROFILE="$(CI_SELECTED)"
 	$(MAKE) scan PROFILE="$(CI_SELECTED)"
 	$(if $(filter devbox,$(CI_SELECTED)),$(MAKE) check-custom)
@@ -198,8 +204,9 @@ $(WS_TARGETS): export WS_REPO = $(call ws_arg,REPO)
 $(WS_TARGETS): export WS_DIR = $(call ws_arg,DIR)
 $(WS_TARGETS): export WS_BIND = $(call ws_arg,BIND)
 $(WS_TARGETS): export WS_CONFIRM = $(call ws_arg,CONFIRM)
+# WS_RUNNER=1 runs them in the ws-runner image (scripts/runner.sh; S1 spike, default in T10).
 $(WS_TARGETS):
-	@bash scripts/workspace.sh $@
+	@$(if $(filter 1,$(WS_RUNNER)),bash scripts/runner.sh bash,env -u OPENBAKE_IN_RUNNER bash) scripts/workspace.sh $@
 
 TOFU_IMAGE = $(call ref,tofu)
 # fmt, validate and the plan-level tests (mocked Docker provider: no daemon access).
@@ -254,9 +261,9 @@ app-lock:
 
 # The stack's images through the same Trivy and OSV gates as the workspace images.
 POSTGRES_IMAGE = postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
-STACK_SCAN_IMAGES = openbake-server:$(WS_TAG) openbake-server-test:$(WS_TAG) $(POSTGRES_IMAGE)
+STACK_SCAN_IMAGES = openbake-server:$(WS_TAG) openbake-server-test:$(WS_TAG) $(call ref,runner) $(POSTGRES_IMAGE)
 scan-stack:
-	$(BAKE) scan server server-test
+	$(BAKE) scan server server-test runner
 	docker pull -q $(POSTGRES_IMAGE) > /dev/null
 	@for img in $(STACK_SCAN_IMAGES); do \
 	  ignore=/security/trivyignore.yaml; \
@@ -274,6 +281,9 @@ scan-stack:
 
 stack-test:
 	bash tests/stack.sh
+
+runner-test:
+	bash tests/runner.sh
 
 # BuildKit keeps apt/npm/uv/download caches between builds; this clears them.
 prune-cache:
