@@ -38,6 +38,7 @@ esac
 facts=
 if [ "${OPENBAKE_IN_RUNNER:-}" = 1 ]; then
   [ -n "${OPENBAKE_HOST_ID:-}" ] || die "the runner started without host facts"
+  [[ "${OPENBAKE_STATE_IDS:-}" == v1* ]] || die "the runner started without the host's state snapshot"
   facts=1
 fi
 if [ -n "$facts" ]; then
@@ -266,6 +267,52 @@ running() {
   [ "$(docker container inspect -f '{{.State.Running}}' "$container" 2> /dev/null)" = true ]
 }
 
+# In the runner, workspace state IDs come from the host's snapshot (scripts/runner.sh), not
+# from the VM file share, which can show a state the host just moved or deleted.
+state_id_of() { # state_id_of <host-id>/<name>: the state's ID, empty if it has none
+  local t
+  if [ -n "$facts" ]; then
+    for t in $OPENBAKE_STATE_IDS; do
+      [ "${t%%=*}" != "$1" ] || { printf '%s\n' "${t#*=}"; return 0; }
+    done
+    return 0
+  fi
+  if [ -s "$repo_root/.state/$1/ID" ]; then cat "$repo_root/.state/$1/ID"; fi
+}
+
+state_listed() { # in the runner: the host's snapshot has a state directory <host-id>/<name>
+  local t
+  for t in $OPENBAKE_STATE_IDS; do [ "${t%%=*}" != "$1" ] || return 0; done
+  return 1
+}
+
+state_with_id() { # state_with_id <state-id>: the ID file of the state that has it, if any
+  local t
+  if [ -n "$facts" ]; then
+    for t in $OPENBAKE_STATE_IDS; do
+      [ "${t#*=}" != "$1" ] || [ "$t" = v1 ] || { printf '%s\n' "$repo_root/.state/${t%%=*}/ID"; return 0; }
+    done
+    return 0
+  fi
+  grep -lx -- "$1" "$repo_root"/.state/*/*/ID 2> /dev/null | head -1 || true
+}
+
+state_guard() { # in the runner (up, stop, down): the file share must agree with the host's snapshot
+  [ -n "$facts" ] || return 0
+  local seen='' snap changed
+  changed="the workspace state $sd changed on the host a moment ago, and the runner still sees an older copy through the VM file share. Nothing was changed. Run the command again in a few seconds."
+  snap=$(state_id_of "$host_id/$name")
+  if state_listed "$host_id/$name" && [ -z "$snap" ]; then
+    die "the workspace state $sd has no valid ID file (one lowercase UUID). Nothing was changed. Restore or replace the ID file (one lowercase UUID), or run the command on the host instead (WS_RUNNER=0)."
+  fi
+  if [ -e "$sd/ID" ] || [ -L "$sd/ID" ]; then
+    seen=$(cat "$sd/ID" 2> /dev/null) || die "$changed (Cannot read $sd/ID.)"
+  fi
+  [ "$seen" = "$snap" ] || die "$changed"
+  # The host has no such state, but the runner still sees its directory (or files in it).
+  if [ -z "$snap" ] && [ -e "$sd" ]; then die "$changed"; fi
+}
+
 check_owner() { # check_owner container|volume <name> <state-id>
   local id other
   if [ "$1" = container ]; then
@@ -277,7 +324,7 @@ check_owner() { # check_owner container|volume <name> <state-id>
   if [ -z "$id" ] || [ "$id" = "<no value>" ]; then
     die "$1 $2 already exists and was not created by make up (no ws.state-id label, e.g. from an earlier make run-*). Nothing was changed. Use another NAME=, or remove it with: docker $1 rm $2"
   fi
-  other=$(grep -lx -- "$id" "$repo_root"/.state/*/*/ID 2> /dev/null | head -1 || true)
+  other=$(state_with_id "$id")
   if [ -n "$other" ]; then
     die "$1 $2 belongs to the workspace state in $(dirname "$other"), not to $sd. Nothing was changed. Use that state (same Docker endpoint and NAME=), pick another NAME=, or remove the other workspace with make down."
   fi
@@ -355,9 +402,12 @@ cmd_up() {
   bind=${bind:-127.0.0.1}
   [[ $bind =~ ^[0-9a-fA-F.:]+$ ]] || die "invalid BIND address '$bind'"
 
-  if [ -s "$sd/ID" ]; then state_id=$(cat "$sd/ID"); else state_id=$(new_uuid); fi
+  state_id=$(state_id_of "$host_id/$name")
+  [ -n "$state_id" ] || state_id=$(new_uuid)
   check_owner container "$container" "$state_id"
   check_owner volume "$volume" "$state_id"
+  # After the ownership checks, so a state the host has moved away is refused with its owner.
+  state_guard
   # Only now: a refused up leaves no state directory behind.
   mkdir -p "$sd"
   [ -f "$state_root/ENDPOINT" ] || printf '%s\n' "$endpoint" > "$state_root/ENDPOINT"
@@ -396,30 +446,52 @@ workdir() { docker exec -u user "$container" sh -c 'cat ~/.local/state/ws/workdi
 
 stop_clone() {
   # Without a terminal, Ctrl-C ends `docker exec` but not the clone inside the
-  # container; stop it so its lock is released and a retry starts over.
-  docker exec -u user "$container" pkill -TERM -f '^/bin/bash /usr/local/bin/ws-repo clone ' > /dev/null 2>&1 || true
-  docker exec -u user "$container" pkill -TERM -f '^git clone --quiet -- .* /home/user/workspace/[.].*[.]ws-clone$' > /dev/null 2>&1 || true
-  echo "make up: clone interrupted; run make up again to retry" >&2
+  # container. Cancel only this invocation (ws-repo's WS_CLONE_ID protocol): write
+  # the cancel request and wait for its exit record, which ws-repo publishes
+  # after git's whole process group is gone and the lock is released. Nothing is
+  # signalled from here.
+  # shellcheck disable=SC2016 # expanded inside the container
+  if docker exec -u user "$container" sh -c '
+    s=$HOME/.local/state/ws id=$1
+    mkdir -p "$s" && : > "$s/clone.$id.cancel" || exit 2
+    i=0
+    while [ ! -e "$s/clone.$id.exit" ]; do
+      i=$((i + 1))
+      [ "$i" -le 150 ] || exit 1
+      sleep 0.1
+    done
+    [ -f "$s/clone.$id.exit" ] && rc=$(cat "$s/clone.$id.exit") || exit 1
+    rm -f "$s/clone.$id.exit" "$s/clone.$id.cancel"
+    # ws-repo exit codes after which nothing of this clone runs; 75 = not confirmed.
+    case $rc in 0 | 2 | 3 | 4 | 5 | 130) exit 0 ;; *) exit 1 ;; esac' sh "$clone_id" > /dev/null 2>&1; then
+    echo "make up: clone interrupted; run make up again to retry" >&2
+  else
+    echo "make up: clone interrupted, but it could not be confirmed stopped within 15 s; check with make shell (or restart the workspace: make stop, then make up) before retrying" >&2
+  fi
   exit 130
 }
 
 clone_repo() {
   local log status before
-  docker exec "$container" sh -c 'command -v ws-repo' > /dev/null 2>&1 \
-    || die "the image has no ws-repo; rebuild it (make image) and run make up again"
+  # shellcheck disable=SC2016 # expanded inside the container
+  docker exec "$container" sh -c 'f=$(command -v ws-repo) && grep -q WS_CLONE_ID "$f"' > /dev/null 2>&1 \
+    || die "the image's ws-repo is missing or too old; rebuild it (make image) and run make up again"
+  clone_id=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
   before=$(workdir)
   log=$(mktemp)
   trap stop_clone INT TERM
   set +e
   if [ -t 0 ] && [ -t 1 ]; then
-    # A terminal: Ctrl-C reaches git through the pseudo-terminal.
-    docker exec -it -u user "$container" ws-repo clone "$WS_REPO" ${WS_DIR:+"$WS_DIR"} | tee "$log"
+    # A terminal: Ctrl-C reaches ws-repo through the pseudo-terminal, and ws-repo
+    # stops git's process group (git itself is in its own session).
+    docker exec -it -u user -e WS_CLONE_ID="$clone_id" "$container" ws-repo clone "$WS_REPO" ${WS_DIR:+"$WS_DIR"} | tee "$log"
   else
-    docker exec -i -u user "$container" ws-repo clone "$WS_REPO" ${WS_DIR:+"$WS_DIR"} < /dev/null | tee "$log"
+    docker exec -i -u user -e WS_CLONE_ID="$clone_id" "$container" ws-repo clone "$WS_REPO" ${WS_DIR:+"$WS_DIR"} < /dev/null | tee "$log"
   fi
   status=${PIPESTATUS[0]}
   set -e
   trap - INT TERM
+  docker exec -u user "$container" sh -c 'rm -f "$HOME/.local/state/ws/clone.$1.exit"' sh "$clone_id" > /dev/null 2>&1 || true
   checkout=$(tr -d '\r' < "$log" | sed -n 's/^ws-repo: status=[a-z]* dir=\([^[:space:]]*\).*/\1/p' | tail -1)
   rm -f "$log"
   if [ "$status" = 0 ] && [ "$(workdir)" != "$before" ]; then
@@ -449,6 +521,7 @@ summary() { # summary <image> <profile> <checkout>
 }
 
 cmd_stop() {
+  state_guard
   [ -f "$tfvars" ] || die "no workspace $name on $endpoint (make ls)"
   tofu_init
   tofu_apply apply "$tfvars" -var running=false
@@ -456,6 +529,7 @@ cmd_stop() {
 }
 
 cmd_down() {
+  state_guard
   [ -d "$sd" ] || die "no workspace $name on $endpoint (make ls)"
   if [ "${WS_CONFIRM:-}" != yes ]; then
     [ -t 0 ] || die "this deletes workspace $name and every file in its home volume; add CONFIRM=yes"

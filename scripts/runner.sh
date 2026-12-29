@@ -34,6 +34,29 @@ image=$(grep -o '"containerimage.config.digest": *"sha256:[0-9a-f]*"' "$metadata
 [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || die "the runner build did not report an image digest"
 docker image inspect "$image" > /dev/null 2>&1 || die "the runner image the build reported is not on the daemon"
 
+# The workspace state IDs as the host sees them now. On a VM file share (Colima's sshfs or
+# virtiofs) the runner can still see a state file the host changed a moment ago, so it takes
+# ownership decisions from this snapshot, which the Docker CLI reads on the host (--env-file).
+ids=v1
+uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+if [[ -d "$repo/.state" && ! -L "$repo/.state" ]]; then
+  for d in "$repo"/.state/*/*/; do
+    d=${d%/}
+    # Only real directories; a state without a valid ID (a regular file, not a symlink, holding
+    # exactly one lowercase UUID) is listed as "<rel>=" so the runner can say so.
+    [[ -d "$d" && ! -L "$d" && ! -L "$(dirname "$d")" ]] || continue
+    rel=${d#"$repo/.state/"}
+    [[ "$rel" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || continue
+    v=''
+    if [[ -f "$d/ID" && ! -L "$d/ID" ]]; then
+      v=$(< "$d/ID") || die "cannot read $d/ID"
+      [[ "$v" =~ $uuid ]] || v=''
+    fi
+    ids+=" $rel=$v"
+  done
+fi
+printf 'OPENBAKE_STATE_IDS=%s\n' "$ids" >> "$facts_file"
+
 home=$(fact OPENBAKE_HOME)
 mkdir -p "$home/.config/ws"
 args=(

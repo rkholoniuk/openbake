@@ -80,12 +80,68 @@ stale=$(OPENBAKE_IN_RUNNER=1 OPENBAKE_HOST_ID=local-000000000000 OPENBAKE_ENDPOI
 [[ "${stale%%$'\n'*}" == "${host_ls%%$'\n'*}" ]] || fail "an inherited OPENBAKE_IN_RUNNER changed the host path: $stale"
 ok "piped stdin reaches the runner; exported OPENBAKE_* values do not change the host path"
 
-foreign_vol='' fake=''
+foreign_vol='' fake='' guard_sd=''
 cleanup() {
   [ -z "$foreign_vol" ] || docker volume rm "$foreign_vol" > /dev/null 2>&1 || true
   [ -z "$fake" ] || rm -rf -- "$fake"
+  [ -z "$guard_sd" ] || rm -rf -- "$guard_sd"
+  [ -z "${guard_name:-}" ] || {
+    docker rm -f "ws-$guard_name" > /dev/null 2>&1 || true
+    docker volume rm "ws-$guard_name-home" > /dev/null 2>&1 || true
+  }
 }
 trap cleanup EXIT
+
+echo "== the host's state snapshot decides in the runner"
+# A VM file share can show the runner a state the host has just moved or changed. Forge that by
+# overriding the snapshot runner.sh passes, and check every refusal of the guard.
+guard_name=runner-guard-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
+guard_rel=$(fact OPENBAKE_HOST_ID)/$guard_name
+guard_sd=$PWD/.state/$guard_rel
+id1=11111111-1111-4111-8111-111111111111
+id2=22222222-2222-4222-8222-222222222222
+runner_image=ws-runner:local # any image on the daemon; the guard refuses before it is used
+refused() { # refused <expected text> <snapshot> <command>: the runner refuses and changes nothing
+  local out before
+  before=$(find "$guard_sd" -print 2> /dev/null | sort; cat "$guard_sd/ID" 2> /dev/null || true)
+  out=$(WS_NAME=$guard_name WS_PROFILE=minimal WS_CONFIRM=yes WS_IMAGE=$runner_image bash scripts/runner.sh \
+    env OPENBAKE_STATE_IDS="$2" bash scripts/workspace.sh "$3" 2>&1) &&
+    fail "$3 went ahead with snapshot '$2': $out"
+  [[ "$out" == *"$1"* ]] || fail "$3 with snapshot '$2' did not say '$1': $out"
+  [[ "$(find "$guard_sd" -print 2> /dev/null | sort; cat "$guard_sd/ID" 2> /dev/null || true)" == "$before" ]] ||
+    fail "$3 with snapshot '$2' changed the state although it was refused"
+  ! docker container inspect "ws-$guard_name" > /dev/null 2>&1 || fail "$3 created a container"
+  ! docker volume inspect "ws-$guard_name-home" > /dev/null 2>&1 || fail "$3 created a volume"
+}
+changed="changed on the host a moment ago"
+mkdir -p "$guard_sd"
+echo "$id1" > "$guard_sd/ID"
+# A new file can take a moment to appear through the share; start once the runner sees it.
+for _ in $(seq 20); do
+  bash scripts/runner.sh test -s "$guard_sd/ID" 2> /dev/null && break
+  sleep 0.5
+done
+for cmd in up stop down; do
+  refused "$changed" v1 "$cmd"                        # the host has no such state any more
+  refused "$changed" "v1 $guard_rel=$id2" "$cmd"     # the host has another ID
+  refused "no valid ID file" "v1 $guard_rel=" "$cmd" # the host's state has no valid ID
+done
+rm -f "$guard_sd/ID"
+for cmd in stop down; do refused "$changed" v1 "$cmd"; done # only the directory is left
+mkdir "$guard_sd/ID"                                         # an ID that cannot be read
+for cmd in stop down; do refused "Cannot read" "v1 $guard_rel=$id1" "$cmd"; done
+rm -rf -- "$guard_sd"
+# With the real snapshot the guard stays out of the way (stop then finds no workspace). A fresh
+# state name: the share may still show the old one's files for a few seconds (the point above).
+guard_name=$guard_name-ok
+guard_sd=$guard_sd-ok
+mkdir -p "$guard_sd"
+echo "$id1" > "$guard_sd/ID"
+out=$(WS_NAME=$guard_name bash scripts/runner.sh bash scripts/workspace.sh stop 2>&1) || true
+[[ "$out" == *"no workspace $guard_name"* ]] || fail "stop with a matching snapshot: $out"
+rm -rf -- "$guard_sd"
+guard_sd=''
+ok "up, stop and down refuse when the file share disagrees with the host's snapshot"
 
 echo "== a workspace from another checkout"
 # Docker names the volume, so no existing volume can be reused or removed; make ls lists by label.

@@ -412,9 +412,20 @@ port; per-workspace port offsets are a follow-up (issue #3).
   untracked files and uncommitted edits stay. A `<dir>` holding another repository or other files
   is refused with exit 3 and left untouched; the message suggests `DIR=`.
 - The clone goes to `~/workspace/.<dir>.ws-clone` and is renamed when complete; a leftover from an
-  interrupted clone is removed by the next run. `flock` allows one clone per workspace. When
-  `make up` is interrupted without a terminal (where Ctrl-C would not reach the clone in the
-  container), it stops the clone with `pkill` so the lock is released.
+  interrupted clone is removed by the next run. `flock` allows one clone per workspace. Each `make up`
+  passes a unique `WS_CLONE_ID`. When it is interrupted without a terminal (where Ctrl-C would
+  not reach the clone in the container), it writes a cancel request for that ID and waits up to
+  15 s for the invocation's exit record; it signals nothing. `ws-repo` checks for the request
+  (and for its own INT or TERM, which only set a flag) between steps and every 0.2 s while git
+  runs, so a request made before git started, or while it was starting, is seen. git runs in its
+  own process group without the lock's descriptor; on cancel `ws-repo` stops the whole group,
+  git's helpers included (TERM, then KILL after 5 s), confirms it is gone, closes the lock and
+  only then publishes the exit record with its exit code. Exit code 75 (the group did not stop
+  even after KILL) leaves `repo.stuck` naming the group and the container start (PID 1's start
+  time), written while still holding the lock, and every later clone in that workspace is
+  refused while that group lives; a workspace restart ends it, and the marker no longer
+  matches. Exit code 75, a malformed record or no record in time makes `make up` say
+  the clone could not be confirmed stopped instead of promising a retry. Records nobody collected are removed after a day.
 - URLs: `https://`, `ssh://` or `git@host:path`; credentials in the URL are refused.
   `GIT_ALLOW_PROTOCOL=https:ssh`, no terminal prompts, `ssh -o BatchMode=yes`.
 - Private HTTPS repositories use a token from the env file (6.5) through `git-credential-ws`.
@@ -597,6 +608,21 @@ only when `scripts/runner.sh` sets `OPENBAKE_IN_RUNNER=1`; exported `OPENBAKE_*`
 host are ignored.
 
 **Mounts.**
+**State snapshot (S1).** On a VM file share the runner can still see a state file the host
+changed a moment ago (Colima: about 1 s with `virtiofs`, more than 3 s with `sshfs`; see the
+implementation plan's S1 findings). `scripts/runner.sh` therefore lists every
+`.state/<host-id>/<name>/` directory on the host just before it starts the runner, with its ID
+when `ID` is a regular file (no symlinks on the path) holding exactly one lowercase UUID, and
+passes the list as `OPENBAKE_STATE_IDS` in the env file, which the Docker CLI reads on the host.
+In the runner, `make up` takes the state's ID and the "belongs to the workspace state in" lookup
+from this snapshot. `up` (after its ownership checks), `stop` and `down` then refuse, changing
+nothing, when the file share shows another ID than the snapshot, when the `ID` entry cannot be
+read, or when the host has no such state but the share still shows its directory ("changed on
+the host a moment ago ... run the command again in a few seconds"); a state the host has
+without a valid ID is refused with a pointer to the host path (`WS_RUNNER=0`). Other state
+files are still read through the share; S2a makes every ownership decision rest on Docker's
+`ws.state-id` labels and this snapshot.
+
 - **Same paths as on the machine:** the repo, `.state/` and `~/.config/ws/` are mounted at their
   host absolute paths, so bind-mount paths handed to the Docker daemon (`env_file_path`) are valid
   on the host.

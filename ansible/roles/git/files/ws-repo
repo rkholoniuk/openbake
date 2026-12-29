@@ -65,9 +65,113 @@ tmp=$root/.$dir.ws-clone
 state=$HOME/.local/state/ws
 mkdir -p "$root" "$state"
 
+# Cancellation. Signals only set a flag; the flag and a cancel request are
+# checked between steps and every 0.2 s while git runs, so no signal can land
+# between starting git and knowing its PID. make up (interrupted without a
+# terminal, where Ctrl-C would not reach this script) passes a unique
+# WS_CLONE_ID, writes clone.<id>.cancel and waits for clone.<id>.exit; it never
+# signals anything. This script writes clone.<id>.run first (before the lock,
+# so a refused run also answers), and on exit closes the lock's descriptor,
+# then renames the record to clone.<id>.exit holding its exit code: the lock
+# is free before the answer is visible. git runs in its own process group,
+# without the lock's descriptor, so a terminal's Ctrl-C reaches this script (and
+# whatever it runs in the foreground), not git. On cancel, and on any exit
+# while git's group may still be alive (git failing, an unexpected error), the
+# whole group is stopped (TERM, then KILL after 5 s) and confirmed gone before
+# the staging directory is removed and the lock released. If it cannot be
+# confirmed the exit code is 75, and repo.stuck (written while still holding the
+# lock) names the group, so no later run clones while it lives.
+id=${WS_CLONE_ID:-}
+gpid='' reaped='' git_rc='' interrupted='' stuck=''
+trap 'interrupted=yes' INT TERM
+on_exit() {
+  local rc=$?
+  trap '' INT TERM
+  if [ -n "$gpid" ] && [ -z "$reaped" ] && [ -z "$stuck" ]; then
+    if stop_git; then rm -rf -- "$tmp"; else stuck=yes; fi
+  fi
+  if [ -n "$stuck" ]; then
+    rc=75
+    printf '%s %s\n' "$gpid" "$(boot_id)" > "$state/repo.stuck" || true
+  fi
+  exec 9>&-
+  if [ -n "$id" ]; then
+    printf '%s\n' "$rc" > "$state/clone.$id.run" && mv -f -- "$state/clone.$id.run" "$state/clone.$id.exit"
+  fi
+  exit "$rc"
+}
+trap on_exit EXIT
+if [ -n "$id" ]; then
+  [[ $id =~ ^[0-9a-f]{16}$ ]] || { id=''; die 2 "invalid WS_CLONE_ID"; }
+  printf '%s\n' "$$" > "$state/clone.$id.run"
+fi
+cancelled() { [ -n "$interrupted" ] || { [ -n "$id" ] && [ -e "$state/clone.$id.cancel" ]; }; }
+
+boot_id() { # this container start: the start time of PID 1 (field 22 of /proc/1/stat)
+  local st f
+  st=$(cat /proc/1/stat 2> /dev/null) || return 0
+  read -r -a f <<< "${st##*) }"
+  printf '%s\n' "${f[19]:-}"
+}
+
+group_members_alive() { # group_members_alive <pgid>: a live (not zombie) process in that group
+  local f st pg
+  for f in /proc/[0-9]*/stat; do
+    st=$(cat "$f" 2> /dev/null) || continue
+    read -r st _ pg _ <<< "${st##*) }"
+    [ "$pg" = "$1" ] && [ "$st" != Z ] && return 0
+  done
+  return 1
+}
+
+group_alive() { # a live process in git's group, or git itself before setsid
+  local st
+  group_members_alive "$gpid" && return 0
+  st=$(cat "/proc/$gpid/stat" 2> /dev/null) || return 1
+  read -r st _ <<< "${st##*) }"
+  [ "$st" != Z ]
+}
+
+stop_git() { # TERM the group (and git by PID, in case setsid has not run yet), then KILL
+  local _
+  kill -TERM "$gpid" 2> /dev/null || true
+  kill -TERM -- "-$gpid" 2> /dev/null || true
+  for _ in $(seq 50); do group_alive || break; sleep 0.1 || :; done
+  if group_alive; then
+    kill -KILL "$gpid" 2> /dev/null || true
+    kill -KILL -- "-$gpid" 2> /dev/null || true
+    for _ in $(seq 20); do group_alive || break; sleep 0.1 || :; done
+  fi
+  if group_alive; then return 1; fi
+  # Reap only after the group is gone: until then git's PID, and so the group
+  # ID, stays ours and cannot name another process.
+  git_rc=0
+  wait "$gpid" 2> /dev/null || git_rc=$?
+  reaped=yes
+}
+
+cancelled && die 130 "clone cancelled before it started"
+
 # One clone at a time per workspace (an abandoned `docker exec` may still run).
 exec 9> "$state/repo.lock"
 flock -n 9 || die 4 "another clone is running in this workspace; wait for it or restart the workspace (make stop, then make up)"
+# A clone an earlier run could not stop (exit 75) keeps the workspace blocked while its
+# process group lives. The marker names the group and the container start; after a restart
+# (which ends every process) the start differs and the marker is dropped, so a reused group
+# number cannot block clones.
+if [ -e "$state/repo.stuck" ]; then
+  old_group='' old_boot=''
+  read -r old_group old_boot < "$state/repo.stuck" 2> /dev/null || true
+  if [[ $old_group =~ ^[0-9]+$ ]] && [ -n "$old_boot" ] && [ "$old_boot" = "$(boot_id)" ] &&
+    group_members_alive "$old_group"; then
+    die 4 "an earlier clone in this workspace could not be stopped and still runs; restart the workspace (make stop, then make up)"
+  fi
+  rm -f -- "$state/repo.stuck"
+fi
+# Answers nobody collected (make up killed outright) and cancel requests for
+# clones that never started; only this protocol's files, never a running record.
+find "$state" -maxdepth 1 -type f -regextype posix-extended \
+  -regex '.*/clone\.[0-9a-f]{16}\.(cancel|exit)' -mmin +1440 -delete 2> /dev/null || true
 
 same_repo() { # same_repo <url-a> <url-b>: equal after dropping a trailing / and .git
   local a=${1%/} b=${2%/}
@@ -107,7 +211,26 @@ fi
 export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https:ssh GCM_INTERACTIVE=never
 export GIT_SSH_COMMAND="ssh -o BatchMode=yes"
 echo "Cloning $url into ~/workspace/$dir"
-if ! git clone --quiet -- "$url" "$tmp"; then
+cancelled && die 130 "clone cancelled before it started"
+# setsid: git and its helpers get their own process group (this script is not a
+# group leader in the background, so setsid does not fork and $! is the group).
+setsid git clone --quiet -- "$url" "$tmp" 9>&- &
+gpid=$!
+# Until git finishes (its stat shows a zombie) or a cancel arrives. Each step
+# tolerates being interrupted: a Ctrl-C also hits the foreground sleep.
+while ! cancelled; do
+  st=$(cat "/proc/$gpid/stat" 2> /dev/null) || st='x) Z'
+  read -r st _ <<< "${st##*) }"
+  [ "$st" != Z ] || break
+  sleep 0.2 || :
+done
+# git has finished or is to be cancelled; either way its helpers may live on.
+stop_git || { stuck=yes; die 75 "the clone did not stop; restart the workspace (make stop, then make up)"; }
+if cancelled; then
+  rm -rf -- "$tmp"
+  die 130 "clone cancelled"
+fi
+if [ "$git_rc" != 0 ]; then
   rm -rf -- "$tmp"
   die 5 "clone failed. For a private HTTPS repository set GH_TOKEN (github.com) or GIT_TOKEN and GIT_TOKEN_HOST in the workspace env file (make up prints its path), then run make up again."
 fi
