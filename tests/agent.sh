@@ -151,9 +151,12 @@ echo "== a second deployment is isolated"
 up "$b" "$sid_b"
 docker update --pids-limit 512 "agent-$b" > /dev/null
 [ "$(docker network inspect -f '{{len .Containers}}' "agent-$a-net")" = 1 ] || fail "$a's network has other members"
-# Positive control first: the lookup tool must resolve the container's own name.
-docker exec "agent-$b" nslookup "agent-$b" > /dev/null 2>&1 || fail "name lookup does not work in the stand-in"
-if docker exec "agent-$b" nslookup "agent-$a" > /dev/null 2>&1; then fail "$b resolves $a"; fi
+# Positive control first: the lookup tool must resolve the container's own name. Names end in
+# a dot so the host's DNS search domains (GitHub runners have one) are not appended.
+resolves() { docker exec "agent-$1" nslookup "agent-$2." > /dev/null 2>&1; }
+for _ in 1 2 3 4 5; do resolves "$b" "$b" && break; sleep 1; done
+resolves "$b" "$b" || fail "name lookup does not work in the stand-in"
+if resolves "$b" "$a"; then fail "$b resolves $a"; fi
 check "$b" "$sid_b" > /dev/null || fail "the second deployment's checklist"
 ok "two deployments, two networks; neither resolves the other"
 
