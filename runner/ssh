@@ -1,0 +1,10 @@
+#!/bin/sh
+# ssh in the ws-runner image, ahead of /usr/bin/ssh on PATH, so both direct ssh calls and the
+# Docker CLI's ssh:// connections use the caller's config and known_hosts. scripts/runner.sh
+# mounts them read-only at fixed paths; OpenSSH would otherwise read ~/.ssh from the passwd
+# entry's home, where nothing is mounted. Key files never enter the runner: the agent signs.
+set -eu
+dir=/run/openbake/ssh
+[ -f "$dir/config" ] && set -- -F "$dir/config" "$@"
+[ -f "$dir/known_hosts" ] && set -- -o "UserKnownHostsFile=$dir/known_hosts" "$@"
+exec /usr/bin/ssh "$@"

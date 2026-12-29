@@ -1,0 +1,16 @@
+{% load static %}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}OpenBake{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'prototype/app.css' %}">
+</head>
+<body>
+  <aside class="rail" aria-label="OpenBake">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>OpenBake</a>
+    <span class="brand-sub">control plane</span>
+  </aside>
+  <main id="main">{% block main %}{% endblock %}</main>
+</body>
+</html>

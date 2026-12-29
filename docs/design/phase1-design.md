@@ -89,7 +89,7 @@ editors; antivirus on hosts; Falco.
 ### J1: ready-made workspace
 
 ```sh
-git clone https://github.com/rkh0x7EA/openbake && cd openbake
+git clone https://github.com/rkholoniuk/openbake && cd openbake
 make up PROFILE=devbox        # pulls + verifies runner and image, creates the env file with a
                               # random PASSWORD if missing, starts the container
 make password NAME=devbox     # shows the code-server password
@@ -375,7 +375,7 @@ Makefile check. The container also gets `restart = "unless-stopped"`.
 
 | Target | Behaviour |
 |---|---|
-| `make up PROFILE= [NAME=] [IMAGE=] [VERIFY=0] [REPO= [DIR=]] [BIND=] [WS_ENV=]` | 1. Image: `IMAGE`, else `ws-<p>:local` if present, else `ghcr.io/rkh0x7ea/openbake/ws-<p>:ubuntu-24.04` (pulled). 2. Verifies the pulled image's signature (6.8) unless `VERIFY=0` or a `:local` image. 3. Ensures the env file (6.5). 4. Conflict check: refuses if a container **or volume** named for this workspace carries a different `ws.state-id` (or none), naming the other state directory when it is found. 5. `tofu apply -var running=true …` with the variables in `workspace.tfvars.json`, kept only if the apply succeeds. 6. With `REPO=`, the repository checkout below. `PROFILE`, `IMAGE`, `BIND` and `WS_ENV` default to the values of the last successful `up` (a profile change resets `IMAGE`), so `make up NAME=x` brings back the same workspace; `WS_ENV` reaches OpenTofu as `TF_VAR_env`, apart from the other variables |
+| `make up PROFILE= [NAME=] [IMAGE=] [VERIFY=0] [REPO= [DIR=]] [BIND=] [WS_ENV=]` | 1. Image: `IMAGE`, else `ws-<p>:local` if present, else `ghcr.io/rkholoniuk/openbake/ws-<p>:ubuntu-24.04` (pulled). 2. Verifies the pulled image's signature (6.8) unless `VERIFY=0` or a `:local` image. 3. Ensures the env file (6.5). 4. Conflict check: refuses if a container **or volume** named for this workspace carries a different `ws.state-id` (or none), naming the other state directory when it is found. 5. `tofu apply -var running=true …` with the variables in `workspace.tfvars.json`, kept only if the apply succeeds. 6. With `REPO=`, the repository checkout below. `PROFILE`, `IMAGE`, `BIND` and `WS_ENV` default to the values of the last successful `up` (a profile change resets `IMAGE`), so `make up NAME=x` brings back the same workspace; `WS_ENV` reaches OpenTofu as `TF_VAR_env`, apart from the other variables |
 | `make stop NAME=` | `tofu apply -var running=false` |
 | `make down NAME= [CONFIRM=yes]` | prompts unless `CONFIRM=yes`, then `tofu destroy`; deletes the remote env-file copy |
 | `make ls` | containers and volumes with `ws.managed=true` on the current endpoint, plus state directories |
@@ -412,9 +412,20 @@ port; per-workspace port offsets are a follow-up (issue #3).
   untracked files and uncommitted edits stay. A `<dir>` holding another repository or other files
   is refused with exit 3 and left untouched; the message suggests `DIR=`.
 - The clone goes to `~/workspace/.<dir>.ws-clone` and is renamed when complete; a leftover from an
-  interrupted clone is removed by the next run. `flock` allows one clone per workspace. When
-  `make up` is interrupted without a terminal (where Ctrl-C would not reach the clone in the
-  container), it stops the clone with `pkill` so the lock is released.
+  interrupted clone is removed by the next run. `flock` allows one clone per workspace. Each `make up`
+  passes a unique `WS_CLONE_ID`. When it is interrupted without a terminal (where Ctrl-C would
+  not reach the clone in the container), it writes a cancel request for that ID and waits up to
+  15 s for the invocation's exit record; it signals nothing. `ws-repo` checks for the request
+  (and for its own INT or TERM, which only set a flag) between steps and every 0.2 s while git
+  runs, so a request made before git started, or while it was starting, is seen. git runs in its
+  own process group without the lock's descriptor; on cancel `ws-repo` stops the whole group,
+  git's helpers included (TERM, then KILL after 5 s), confirms it is gone, closes the lock and
+  only then publishes the exit record with its exit code. Exit code 75 (the group did not stop
+  even after KILL) leaves `repo.stuck` naming the group and the container start (PID 1's start
+  time), written while still holding the lock, and every later clone in that workspace is
+  refused while that group lives; a workspace restart ends it, and the marker no longer
+  matches. Exit code 75, a malformed record or no record in time makes `make up` say
+  the clone could not be confirmed stopped instead of promising a retry. Records nobody collected are removed after a day.
 - URLs: `https://`, `ssh://` or `git@host:path`; credentials in the URL are refused.
   `GIT_ALLOW_PROTOCOL=https:ssh`, no terminal prompts, `ssh -o BatchMode=yes`.
 - Private HTTPS repositories use a token from the env file (6.5) through `git-credential-ws`.
@@ -514,18 +525,20 @@ sops and Kubernetes Secrets come later. The `profile_tasks` callback is not enab
 | Weekly rebuild, Mondays 03:00 UTC | **ratchet** (`security/ratchet.py`): publish if the new image has no blocking finding that the published digest lacks. A finding's identity is (vulnerability ID, package name). The baseline is a fresh Trivy scan of the published digest. With no published digest yet, the absolute gate applies. Old findings that remain get an issue each |
 | Every CI run | `security/check-ignores.py` fails on an `ignore.yaml` entry with no reason, or an expiry in the past or more than 30 days out |
 
-**Build and publish (`images.yml`):** covers the four workspace images **and the runner**.
+**Build and publish (`images.yml`):** covers the four workspace images **and the runner**, and the control-plane server image once it is released (`make test-published` below).
 - amd64 and arm64 are built on native runners (`ubuntu-24.04`, `ubuntu-24.04-arm`) and merged with
   `docker buildx imagetools create`.
 - Builds use `--sbom=true --provenance=mode=max`.
 - The weekly run adds a ClamAV scan of `docker export` output (owner requirement, section 12);
   any hit blocks.
-- Images are signed with keyless cosign. Identity:
-  `^https://github.com/rkh0x7EA/openbake/.github/workflows/images.yml@refs/`, issuer
+- Images and their SBOM and provenance attestations, for every platform, are signed with keyless
+  cosign; `make test-published` verifies the signatures, subject digests, builder ID and release
+  identity, and fails on a missing or re-signed predicate (T9). Identity:
+  `^https://github.com/rkholoniuk/openbake/.github/workflows/images.yml@refs/`, issuer
   `https://token.actions.githubusercontent.com`.
 - Tag scheme in `images/docker-bake.hcl`: `${WS_REGISTRY}/ws-<p>:${WS_TAG}` when `WS_REGISTRY` is
   set, `ws-<p>:${WS_TAG}` when it is empty. Defaults are empty and `local`. CI sets
-  `WS_REGISTRY=ghcr.io/rkh0x7ea/openbake` and publishes `ubuntu-24.04` (moving),
+  `WS_REGISTRY=ghcr.io/rkholoniuk/openbake` and publishes `ubuntu-24.04` (moving),
   `ubuntu-24.04-<YYYYMMDD>` (fixed) and `edge` (every merge to `main`).
 
 **Nightly re-scan (`rescan.yml`, 02:00 UTC):** Trivy and OSV on each latest published tag. It opens
@@ -563,34 +576,69 @@ an issue titled `[rescan] ws-<p> <ID>` unless an open issue with that title alre
 
 ### 6.8 Runner: Docker is the only prerequisite
 
-**Contents.** `ws-runner` is built from `runner/Dockerfile`, with every version pinned in
-`versions.yml`:
-- Ubuntu 24.04;
-- ansible-core 2.21.6, the newest line that runs on Ubuntu 24.04's Python 3.12;
-- OpenTofu;
-- Docker CLI with buildx;
-- Trivy and OSV-Scanner;
-- openssh-client.
+**Contents.** `ws-runner` is the `runner` stage of `images/Dockerfile` (bake target `runner`),
+built on the `tofu` stage so OpenTofu's pins live in one place; versions move to `versions.yml`
+with T3. The Docker CLI and buildx are the client binaries unpacked from `docker-ce-cli` and
+`docker-buildx-plugin` in Docker's signed apt repository (key pinned by sha256, exact versions,
+no maintainer scripts), without the daemon; Ubuntu's own `docker.io` is built with an older Go
+and fails the Trivy gate. Built locally until T9/T10 publish it (implementation-plan.md S1);
+`scripts/runner.sh` runs the image ID its build reported, never a tag or a pull. Contents:
+- Ubuntu 24.04, Python 3.12, OpenTofu, the Docker CLI with buildx, openssh-client with a
+  fixed-path `ssh` wrapper (below). **Built in S1.**
+- ansible-core 2.21.6, Trivy and OSV-Scanner. **T10**, with routing every target through the
+  runner.
 
-`make` runs every target in it unless `NATIVE=1`, which uses tools from `bootstrap.sh`.
+In S1 only the workspace targets run in it, and only with `WS_RUNNER=1`. `make` running every
+target in it, with `NATIVE=1` for tools from `bootstrap.sh`, is T10.
 
-**Start-up (`runner/ws-runner-init`).** It runs as the caller's uid/gid, plus the Docker socket's
-group when the socket is mounted, and:
-- writes a passwd/group entry for that uid, which OpenSSH needs;
-- sets `HOME=/tmp/ws-home`, which Ansible and OpenTofu use for temp files and caches;
+**Start-up (`runner/ws-runner-init`).** The runner runs with a read-only root file system, a
+tmpfs on `/tmp`, all capabilities dropped and `no-new-privileges`, as the caller's uid/gid plus
+the Docker socket's group on a native Linux daemon, and as root on VM-backed and rootless
+daemons (web-app.md 5.2). `scripts/runner.sh` starts it with `--init`, the host facts from
+`scripts/host-facts.sh` and `TINI_KILL_PROCESS_GROUP=1`, so Ctrl-C reaches every process in the
+runner as it would on the host. The init script:
+- sets `HOME=/tmp/ws-home` and `DOCKER_CONFIG` below it, which Ansible, OpenTofu and buildx use
+  for temp files and caches;
 - execs the command.
 
+The passwd entry OpenSSH needs for a native caller is written on the host
+(`.tools/runner-passwd-<uid>`, apart from the tool container's own `passwd-<uid>`) and
+bind-mounted read-only, so nothing writes `/etc` in the read-only root. Host facts are used
+only when `scripts/runner.sh` sets `OPENBAKE_IN_RUNNER=1`; exported `OPENBAKE_*` values on the
+host are ignored.
+
 **Mounts.**
+**State snapshot (S1).** On a VM file share the runner can still see a state file the host
+changed a moment ago (Colima: about 1 s with `virtiofs`, more than 3 s with `sshfs`; see the
+implementation plan's S1 findings). `scripts/runner.sh` therefore lists every
+`.state/<host-id>/<name>/` directory on the host just before it starts the runner, with its ID
+when `ID` is a regular file (no symlinks on the path) holding exactly one lowercase UUID, and
+passes the list as `OPENBAKE_STATE_IDS` in the env file, which the Docker CLI reads on the host.
+In the runner, `make up` takes the state's ID and the "belongs to the workspace state in" lookup
+from this snapshot. `up` (after its ownership checks), `stop` and `down` then refuse, changing
+nothing, when the file share shows another ID than the snapshot, when the `ID` entry cannot be
+read, or when the host has no such state but the share still shows its directory ("changed on
+the host a moment ago ... run the command again in a few seconds"); a state the host has
+without a valid ID is refused with a pointer to the host path (`WS_RUNNER=0`). Other state
+files are still read through the share; S2a makes every ownership decision rest on Docker's
+`ws.state-id` labels and this snapshot.
+
 - **Same paths as on the machine:** the repo, `.state/` and `~/.config/ws/` are mounted at their
   host absolute paths, so bind-mount paths handed to the Docker daemon (`env_file_path`) are valid
   on the host.
-- **Docker socket:** the unix socket of the resolved Docker endpoint is mounted at
-  `/var/run/docker.sock`. On Docker Desktop for Mac this is `/var/run/docker.sock`, which Docker
-  Desktop provides. `ssh://` endpoints are passed through as `DOCKER_HOST` instead.
-- **SSH agent:** on Linux, `$SSH_AUTH_SOCK`; on Docker Desktop for Mac,
-  `/run/host-services/ssh-auth.sock`. `~/.ssh/known_hosts` is mounted read-only.
+- **Docker socket:** the local daemon's socket is always mounted at `/var/run/docker.sock`
+  (`/var/run/docker.sock` inside the VM on VM-backed daemons). For an `ssh://` workspace
+  endpoint it is still mounted, because the runner starts its OpenTofu tool container on the
+  local daemon; the remote endpoint is passed as `DOCKER_HOST`.
+- **SSH agent:** on Linux, `$SSH_AUTH_SOCK`, required to be a socket; on a Mac,
+  `/run/host-services/ssh-auth.sock` (Docker Desktop and OrbStack; Colima does not forward it by
+  default). The same host path is handed to the tool container (`OPENBAKE_SSH_AGENT_SOURCE`).
+- **SSH config:** `~/.ssh/config` and `~/.ssh/known_hosts` are mounted read-only at
+  `/run/openbake/ssh/`, and the runner's `ssh` wrapper passes them to OpenSSH, which would
+  otherwise read the passwd entry's home. Key files never enter the runner.
 
-**Network.**
+**Network** (T10; in S1 the runner uses the default network, as the workspace targets need no
+host loopback).
 - On Linux, `--network host`, so `127.0.0.1` inside the runner is the machine itself.
 - On Docker Desktop, the default network. Checks against the machine's ports use
   `host.docker.internal`.
@@ -664,12 +712,17 @@ image, which the anchors above cover. `NATIVE=1` avoids the runner entirely.
 2. Compose.
 2a. **Scheduled drift checks:** a nightly job runs `make host … CHECK=1` (`--check --diff`)
     against the `test` inventory and `tofu plan -refresh-only` against workspaces, and opens an
-    issue when either reports changes (same dedupe as the nightly re-scan in 6.6).
+    issue when either reports changes (same dedupe as the nightly re-scan in 6.6). The
+    [control-plane proposal](control-plane.md) would later run these as scheduled runs (CP3);
+    until then this plan stands.
 3. Packer: one AWS AMI from a host profile.
 4. Live installs through prebuilt signed role layers or a scanning package mirror.
 5. Control plane, UI, accounts and roles (Coder-like): templates with versions and presets,
    image channels, Owner / User Admin / Template Admin / Image Admin / Security Admin / Auditor /
    Member roles.
+   Proposal: [control-plane.md](control-plane.md) (workspaces, servers, runs with approval gates,
+   inventories, variables, secret references, schedules, runners, agents), with a static UI mock
+   in `prototype/`.
 
 ## 10. Relation to the earlier Ansible dev-env design
 
@@ -712,7 +765,7 @@ fallback for.
 | 2026-11-14 | Runner never used to configure the local machine directly; SSH back instead | design, from review round 2 |
 | 2026-11-14 | Project name OpenBake; repo `rkh0x7EA/openbake` | owner |
 | 2026-11-14 | D4: license Apache-2.0 (explicit patent grant), replacing the MIT file the repo was created with | owner |
-| 2026-11-14 | D2: registry GHCR, `ghcr.io/rkh0x7ea/openbake/ws-<profile>` | owner |
+| 2026-11-14 | D2: registry GHCR, `ghcr.io/rkh0x7ea/openbake/ws-<profile>` (owner changed on 2026-12-23, below) | owner |
 | 2026-11-14 | D3: `make up` prefers a `ws-<p>:local` image when one exists | owner |
 | 2026-11-14 | Inventories per environment under `ansible/inventories/` (`local`, `test`, `example` committed; real ones git-ignored) | owner |
 | 2026-11-14 | Dedicated automation account for host runs (`automation_account` role, opt-in bootstrap); `become` per task or block, not per play | owner |
@@ -728,6 +781,7 @@ fallback for.
 | 2026-11-14 | Tool split (6.0): OpenTofu provisions, Ansible configures; inventories generated from OpenTofu outputs; remote Kubernetes via Ansible-installed RKE2 + Rancher | owner |
 | 2026-11-14 | Testing: lint (yamllint, ansible-lint, syntax check, actionlint, shellcheck), `--check` replay on built images, Trivy gate; CI is a thin wrapper over `make ci` | owner |
 | 2026-11-14 | D5: copy the spike without history (T1) | owner |
+| 2026-12-23 | Repo owner is `rkholoniuk`: repo `rkholoniuk/openbake`, registry `ghcr.io/rkholoniuk/openbake/ws-<profile>`, signing identity under `https://github.com/rkholoniuk/openbake/` | owner |
 
 ## Detailed Implementation Plan
 
@@ -743,7 +797,7 @@ Each task ends with its check green; checks marked *(manual)* are recorded in th
 | T6 | New host roles and host profiles | Create roles `dotfiles`, `firewall`, `hardening`, `auto_updates` (target asserts, `meta/argument_specs.yml`); argument specs for the other 9 roles; profiles `workstation`, `hardened-server`; `host.yml` jobs for both and the over-SSH job; target-refusal tests in `ci.yml` | `host.yml` matrix passes; refusal tests pass | 2 |
 | T7 | Docker template and workspace commands | Create `templates/docker/*`, `scripts/docker-endpoint.sh`, `scripts/workspace.sh`, `tests/workspace.sh`, the `tofu` tool stage; Makefile `up stop down ls shell password test-template test-workspace`; remove `run-*`; both tests in `ci.yml`; `REPO=` (issue #1). *Done except the remote template job, which waits for `host.yml` (T5); `NATIVE=1` waits for `bootstrap.sh` (T5)* | `make test-template` and `make test-workspace` pass; *(later)* the remote job | 2.5 |
 | T8 | Secrets and lint | Modify `ansible/ansible.cfg` (6.5). Create `ansible/lint/ws_secret_no_log.py`, `.ansible-lint`, `.yamllint`, `.gitleaks.toml`, `tests/secrets-sentinel.sh`, `tests/roles/sentinel_leak/`; wire into `ci.yml` and `host.yml` | sentinel passes; negative control detected; lint passes | 1.5 |
-| T9 | Supply chain, including the runner image | Create `runner/Dockerfile`, `runner/ws-runner-init`, bake target `runner`; `.github/workflows/images.yml`, `rescan.yml`, `security/*`; runner and cosign digests into `versions.yml` | a deliberately old base with a known fixable CRITICAL fails; the current base passes; `cosign verify` passes on `:edge` for all 5 images; a re-scan creates exactly one issue for a seeded finding | 2.5 |
+| T9 | Supply chain, including the runner image | Create `runner/Dockerfile`, `runner/ws-runner-init`, bake target `runner`; `.github/workflows/images.yml`, `rescan.yml`, `security/*`; runner and cosign digests into `versions.yml`. Once the control plane is released, the same for `openbake-server` (security/compliance.md C2, C3). `make test-published`: for every image and platform, verify the image signature and the SBOM and provenance attestations (signature, subject digest, builder ID, release identity), with negative tests for a missing and a re-signed predicate | a deliberately old base with a known fixable CRITICAL fails; the current base passes; `make test-published` passes on `:edge` for all 5 images (6 with the server) and fails on each negative case; a re-scan creates exactly one issue for a seeded finding | 2.5 |
 | T10 | Runner as the default path | Makefile wrapper with the 6.8 mounts, network and uid handling; independent cosign verification of the runner and pulled images; local `make host` over SSH; switch CI jobs to the runner, keep one `NATIVE=1` job | all CI jobs pass through the runner; the `NATIVE=1` job passes; a runner digest that fails verification is refused | 1.5 |
 | T11 | Docs and timing | `README.md` (J1-J5), `templates/docker/README.md`, `docs/roles.md`, `docs/security.md`; time G7 | *(manual)* G7 under 10 minutes excluding image downloads, on Ubuntu and a Mac | 1 |
 | | **Total** | | | **19.0** |

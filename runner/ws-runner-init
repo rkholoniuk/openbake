@@ -1,0 +1,11 @@
+#!/bin/sh
+# Entry point of the ws-runner image (docs/design/phase1-design.md 6.8, web-app.md 5.2).
+# The root file system is read-only and /tmp is a tmpfs, so HOME and the Docker CLI's config
+# (buildx keeps its state there) live under /tmp. The passwd entry for a native Linux caller
+# is bind-mounted read-only by the host, so nothing here writes /etc. Runs the command with
+# exec, so tini (docker run --init) forwards signals straight to it.
+set -eu
+export HOME=/tmp/ws-home DOCKER_CONFIG=/tmp/ws-home/.docker
+mkdir -p "$DOCKER_CONFIG"
+[ "$#" -gt 0 ] || set -- bash
+exec "$@"

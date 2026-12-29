@@ -176,20 +176,37 @@ set -m
 ws up REPO="${TEST_BIG_REPO:-https://github.com/git/git.git}" DIR=hw2 > "$log.big" 2>&1 &
 big=$!
 set +m
+started=no
 for _ in $(seq 60); do
-  in_ws "test -d ~/workspace/.hw2.ws-clone" 2> /dev/null && break
+  if in_ws "test -d ~/workspace/.hw2.ws-clone && pgrep -f '[g]it[ -]remote-http' > /dev/null" 2> /dev/null; then
+    started=yes
+    break
+  fi
   sleep 0.5
 done
+check "the large clone was seen running before the interruption" test "$started" = yes
 sleep 2
 kill -INT -- "-$big" 2> /dev/null || true
 wait "$big" 2> /dev/null || true
 cat "$log.big" >> "$log"
 rm -f "$log.big"
-check "make up reports the interruption" grep -q "clone interrupted" "$log"
-check "interrupted clone stops inside the workspace" in_ws "! pgrep -f '[g]it clone' && ! pgrep -f '[w]s-repo clone'"
+check "make up reports the interruption" grep -q "clone interrupted; run make up again to retry" "$log"
+check "interrupted clone stops inside the workspace" in_ws "! pgrep -f '[g]it clone' && ! pgrep -f '[g]it[ -]remote-http' && ! pgrep -f '[w]s-repo clone' && flock -n ~/.local/state/ws/repo.lock true"
 check "interrupted clone leaves no checkout" in_ws "test ! -e ~/workspace/hw2"
 ws_ok "clone retried after the interruption" up REPO="$repo_url" DIR=hw2
 check "retried clone is complete, leftovers gone" in_ws "test -d ~/workspace/hw2/.git && test ! -e ~/workspace/.hw2.ws-clone"
+# The terminal path: Ctrl-C through a pseudo-terminal reaches ws-repo (git runs in its own
+# session), which must stop git and its helpers before it exits.
+big_repo=${TEST_BIG_REPO:-https://github.com/git/git.git}
+helpers_up="for i in \$(seq 60); do ps -eo comm= | grep -qE '^git-remote-https?\$' && break; sleep 0.5; done"
+git_gone="! pgrep -f '[g]it clone' > /dev/null && ! pgrep -f '[g]it[ -]remote-http' > /dev/null && flock -n ~/.local/state/ws/repo.lock true"
+check "Ctrl-C on a terminal cancels the clone" in_ws "( $helpers_up; sleep 1; printf '\\003' ) |
+  script -qfec 'ws-repo clone $big_repo hwp' /dev/null > /dev/null; test \$? = 130"
+check "Ctrl-C on a terminal leaves no git, no staging and a free lock" in_ws "$git_gone && test ! -e ~/workspace/.hwp.ws-clone"
+# git dying on its own (its helpers live on) is a failed clone, cleaned up the same way.
+check "a clone whose git dies reports a failure" in_ws "ws-repo clone $big_repo hwk > /dev/null 2>&1 & p=\$!
+  $helpers_up; pkill -KILL -x git; wait \$p; test \$? = 5"
+check "a clone whose git dies leaves no helpers, no staging and a free lock" in_ws "$git_gone && test ! -e ~/workspace/.hwk.ws-clone"
 check "shells open the latest checkout" test "$(docker exec -u user "ws-$name" ws-init pwd | tr -d '\r')" = /home/user/workspace/hw2
 ws_ok "make up with the first REPO= again" up REPO="$repo_url"
 # The main command (tini's child) runs in the checkout: the container restarted.

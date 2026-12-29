@@ -1,0 +1,28 @@
+---
+# Accepted Trivy findings for the pinned Postgres image only (make scan-stack passes this file
+# for that image digest and no other). Same rules as trivyignore.yaml: a reason and an expiry
+# no more than 30 days out.
+vulnerabilities:
+  # gosu, the official Postgres image's privilege-drop helper, is built with Go 1.24.6.
+  # Scoped to that binary in the control-plane stack's Postgres image.
+  - id: CVE-2025-68121
+    paths:
+      - "usr/local/bin/gosu"
+    statement: >-
+      not reachable: stack/compose.yaml runs postgres as UID 999 with its own
+      entrypoint (stack/postgres/entrypoint.sh), so gosu never runs, and the
+      flaw is TLS certificate validation, which gosu does not use. Drop once
+      the pinned postgres image ships a gosu built with Go >= 1.24.13.
+    expired_at: 2027-01-20
+secrets:
+  # The ssl-cert package in the official Postgres image generates a self-signed
+  # "snakeoil" key at image build. Scoped to that file.
+  - id: private-key
+    paths:
+      - "/etc/ssl/private/ssl-cert-snakeoil.key"
+    statement: >-
+      not used: the control-plane stack's Postgres runs without ssl (it is
+      reached only on internal networks), so this key is never loaded, and it
+      is the same public build artefact in every copy of the image. Revisit
+      when Postgres gets TLS.
+    expired_at: 2027-01-20

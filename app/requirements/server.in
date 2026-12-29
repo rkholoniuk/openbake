@@ -1,0 +1,6 @@
+# Server runtime for the control plane (ui-roadmap.md 3). Exact versions; regenerate
+# server.txt with `make app-lock` (hashes, wheels, 3-day cooldown).
+django==6.1.4
+psycopg[binary]==3.3.10
+uvicorn==0.58.0
+whitenoise==6.12.0

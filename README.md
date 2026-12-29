@@ -22,7 +22,7 @@ today, with locally built images. Published, signed images and setting up real m
 ## Quick start
 
 ```sh
-git clone https://github.com/rkh0x7EA/openbake && cd openbake
+git clone https://github.com/rkholoniuk/openbake && cd openbake
 make image                         # devbox, data, agent for this machine
 make image PROFILE=agent           # or just one
 make smoke PROFILE=agent           # check it

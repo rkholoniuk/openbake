@@ -32,19 +32,46 @@ case $cmd in
 esac
 
 # --- endpoint and state ------------------------------------------------------
-endpoint=$(bash "$repo_root/scripts/docker-endpoint.sh") || die "can't resolve the Docker endpoint (is Docker running?)"
+# Host facts (scripts/host-facts.sh, docs/design/web-app.md 3.1) are used only when
+# scripts/runner.sh started this in the runner (OPENBAKE_IN_RUNNER=1), where the endpoint, HOME,
+# OS and socket look different. On the host, exported OPENBAKE_* values are ignored.
+facts=
+if [ "${OPENBAKE_IN_RUNNER:-}" = 1 ]; then
+  [ -n "${OPENBAKE_HOST_ID:-}" ] || die "the runner started without host facts"
+  [[ "${OPENBAKE_STATE_IDS:-}" == v1* ]] || die "the runner started without the host's state snapshot"
+  facts=1
+fi
+if [ -n "$facts" ]; then
+  endpoint=$OPENBAKE_ENDPOINT
+  host_home=$OPENBAKE_HOME
+  # shellcheck disable=SC2153 # set by scripts/host-facts.sh
+  host_os=$OPENBAKE_HOST_OS
+else
+  endpoint=$(bash "$repo_root/scripts/docker-endpoint.sh") || die "can't resolve the Docker endpoint (is Docker running?)"
+  host_home=$HOME
+  host_os=$(uname -s)
+fi
+# An endpoint URL with a password (any scheme case) is refused without echoing it: make ls
+# and every message print the endpoint.
+[[ ! "$endpoint" =~ ^[^@]*:[^@/]*@ ]] || die "the Docker endpoint carries a password; use an SSH key or agent instead"
 case $endpoint in
   unix://*) kind=local ;;
   ssh://*) kind=ssh ;;
-  *) die "Docker endpoint '$endpoint' is not supported; use a local socket or DOCKER_HOST=ssh://user@host" ;;
+  *)
+    # Only a well-formed scheme is printed; anything else (ssh:/user:pw@host) is never echoed.
+    scheme=unrecognised
+    [[ "$endpoint" =~ ^([A-Za-z][A-Za-z0-9+.-]*):// ]] && scheme="${BASH_REMATCH[1]}://"
+    die "the Docker endpoint's transport ($scheme) is not supported; use a local socket or DOCKER_HOST=ssh://user@host"
+    ;;
 esac
 
 sha12() {
   if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi | cut -c1-12
 }
 host_id="$kind-$(printf '%s' "$endpoint" | sha12)"
+[ -z "$facts" ] || [ "$host_id" = "$OPENBAKE_HOST_ID" ] || die "host facts do not match the endpoint ($OPENBAKE_HOST_ID, $host_id)"
 state_root=$repo_root/.state/$host_id
-env_dir=$HOME/.config/ws/$host_id
+env_dir=$host_home/.config/ws/$host_id
 
 prefix=${WS_REGISTRY:+$WS_REGISTRY/}
 tag=${WS_TAG:-local}
@@ -63,7 +90,16 @@ env_file=$env_dir/$name.env
 
 stored() { # stored <key>: a string value from this workspace's tfvars
   [ -f "$tfvars" ] || return 0
-  sed -n "s/^  \"$1\": \"\(.*\)\",\{0,1\}\$/\1/p" "$tfvars"
+  local pattern="s/^  \"$1\": \"\(.*\)\",\{0,1\}\$/\1/p" out err
+  if ! out=$(sed -n "$pattern" "$tfvars" 2>&1); then
+    err=$out
+    # In the runner only: a file the host has just moved away can still pass the test above
+    # (a VM file share's attribute cache), so "no such file" there means absent. Anything
+    # else, such as a permission error, stops the command.
+    if [ -n "$facts" ] && [[ $err == *"No such file or directory"* ]]; then return 0; fi
+    die "cannot read $tfvars: $err"
+  fi
+  printf '%s\n' "$out"
 }
 
 # --- ssh endpoints -----------------------------------------------------------
@@ -102,19 +138,31 @@ ensure_tofu_image() {
     || die "building the OpenTofu tool image failed (docker buildx bake tofu)"
 }
 
+# Whether the caller has ~/.ssh/<file>. In the runner the host's home is not mounted; the
+# runner's fixed-path copies (runner/ssh) tell, while the tool container still gets the host path.
+ssh_file_present() {
+  if [ -n "$facts" ]; then [ -f "/run/openbake/ssh/$1" ]; else [ -f "$host_home/.ssh/$1" ]; fi
+}
+
 tofu_args=()
 setup_tofu() {
   local vm_backed=0 rootless=0 sock gid ssh_opts passwd
   # These describe the local daemon, which runs the tool container (also for ssh://).
-  if [ "$(uname -s)" = Darwin ] || "${tool_docker[@]}" info -f '{{.OperatingSystem}}' 2> /dev/null | grep -q 'Docker Desktop'; then
-    vm_backed=1 # the daemon runs in a VM: its socket there is /var/run/docker.sock
-  fi
-  if "${tool_docker[@]}" info -f '{{.SecurityOptions}}' 2> /dev/null | grep -q rootless; then
-    rootless=1
+  if [ -n "$facts" ]; then
+    vm_backed=$OPENBAKE_VM_BACKED
+    rootless=$OPENBAKE_ROOTLESS
+  else
+    if [ "$host_os" = Darwin ] || "${tool_docker[@]}" info -f '{{.OperatingSystem}}' 2> /dev/null | grep -q 'Docker Desktop'; then
+      vm_backed=1 # the daemon runs in a VM: its socket there is /var/run/docker.sock
+    fi
+    if "${tool_docker[@]}" info -f '{{.SecurityOptions}}' 2> /dev/null | grep -q rootless; then
+      rootless=1
+    fi
   fi
   if [ "$kind" = local ]; then
     sock=${endpoint#unix://}
     [ "$vm_backed" = 1 ] && sock=/var/run/docker.sock
+    [ -n "$facts" ] && sock=$OPENBAKE_SOCKET
     tofu_args+=(-v "$sock:/var/run/docker.sock" -e DOCKER_HOST=unix:///var/run/docker.sock)
   else
     # The Docker provider runs `ssh` in the tool container: give it the caller's
@@ -122,16 +170,21 @@ setup_tofu() {
     # from the user database, not $HOME) and the SSH agent; key files stay out.
     tofu_args+=(-e "DOCKER_HOST=$endpoint")
     ssh_opts='"-o","BatchMode=yes"'
-    if [ -f "$HOME/.ssh/known_hosts" ]; then
-      tofu_args+=(-v "$HOME/.ssh/known_hosts:/tmp/.ssh/known_hosts:ro")
+    if ssh_file_present known_hosts; then
+      tofu_args+=(-v "$host_home/.ssh/known_hosts:/tmp/.ssh/known_hosts:ro")
       ssh_opts+=',"-o","UserKnownHostsFile=/tmp/.ssh/known_hosts"'
     fi
-    if [ -f "$HOME/.ssh/config" ]; then
-      tofu_args+=(-v "$HOME/.ssh/config:/tmp/.ssh/config:ro")
+    if ssh_file_present config; then
+      tofu_args+=(-v "$host_home/.ssh/config:/tmp/.ssh/config:ro")
       ssh_opts+=',"-F","/tmp/.ssh/config"'
     fi
     tofu_args+=(-e "TF_VAR_docker_ssh_opts=[$ssh_opts]")
-    if [ "$(uname -s)" = Darwin ]; then
+    if [ -n "$facts" ]; then
+      # The agent's path as the daemon sees it, not the runner's own mount of it.
+      if [ -n "${OPENBAKE_SSH_AGENT_SOURCE:-}" ]; then
+        tofu_args+=(-v "$OPENBAKE_SSH_AGENT_SOURCE:/run/ssh-agent.sock" -e SSH_AUTH_SOCK=/run/ssh-agent.sock)
+      fi
+    elif [ "$host_os" = Darwin ]; then
       # Docker Desktop and OrbStack forward the macOS agent here (Colima: not by default).
       tofu_args+=(-v /run/host-services/ssh-auth.sock:/run/ssh-agent.sock -e SSH_AUTH_SOCK=/run/ssh-agent.sock)
     elif [ -n "${SSH_AUTH_SOCK:-}" ]; then
@@ -148,7 +201,7 @@ setup_tofu() {
     printf 'root:x:0:0:root:/root:/bin/sh\nws:x:%s:%s:ws:/tmp:/bin/sh\n' "$(id -u)" "$(id -g)" > "$passwd"
     tofu_args+=(-v "$passwd:/etc/passwd:ro")
     if [ "$kind" = local ]; then
-      gid=$(stat -c %g "$sock")
+      if [ -n "$facts" ]; then gid=$OPENBAKE_SOCKET_GID; else gid=$(stat -c %g "$sock"); fi
       tofu_args+=(--group-add "$gid")
     fi
   fi
@@ -214,6 +267,52 @@ running() {
   [ "$(docker container inspect -f '{{.State.Running}}' "$container" 2> /dev/null)" = true ]
 }
 
+# In the runner, workspace state IDs come from the host's snapshot (scripts/runner.sh), not
+# from the VM file share, which can show a state the host just moved or deleted.
+state_id_of() { # state_id_of <host-id>/<name>: the state's ID, empty if it has none
+  local t
+  if [ -n "$facts" ]; then
+    for t in $OPENBAKE_STATE_IDS; do
+      [ "${t%%=*}" != "$1" ] || { printf '%s\n' "${t#*=}"; return 0; }
+    done
+    return 0
+  fi
+  if [ -s "$repo_root/.state/$1/ID" ]; then cat "$repo_root/.state/$1/ID"; fi
+}
+
+state_listed() { # in the runner: the host's snapshot has a state directory <host-id>/<name>
+  local t
+  for t in $OPENBAKE_STATE_IDS; do [ "${t%%=*}" != "$1" ] || return 0; done
+  return 1
+}
+
+state_with_id() { # state_with_id <state-id>: the ID file of the state that has it, if any
+  local t
+  if [ -n "$facts" ]; then
+    for t in $OPENBAKE_STATE_IDS; do
+      [ "${t#*=}" != "$1" ] || [ "$t" = v1 ] || { printf '%s\n' "$repo_root/.state/${t%%=*}/ID"; return 0; }
+    done
+    return 0
+  fi
+  grep -lx -- "$1" "$repo_root"/.state/*/*/ID 2> /dev/null | head -1 || true
+}
+
+state_guard() { # in the runner (up, stop, down): the file share must agree with the host's snapshot
+  [ -n "$facts" ] || return 0
+  local seen='' snap changed
+  changed="the workspace state $sd changed on the host a moment ago, and the runner still sees an older copy through the VM file share. Nothing was changed. Run the command again in a few seconds."
+  snap=$(state_id_of "$host_id/$name")
+  if state_listed "$host_id/$name" && [ -z "$snap" ]; then
+    die "the workspace state $sd has no valid ID file (one lowercase UUID). Nothing was changed. Restore or replace the ID file (one lowercase UUID), or run the command on the host instead (WS_RUNNER=0)."
+  fi
+  if [ -e "$sd/ID" ] || [ -L "$sd/ID" ]; then
+    seen=$(cat "$sd/ID" 2> /dev/null) || die "$changed (Cannot read $sd/ID.)"
+  fi
+  [ "$seen" = "$snap" ] || die "$changed"
+  # The host has no such state, but the runner still sees its directory (or files in it).
+  if [ -z "$snap" ] && [ -e "$sd" ]; then die "$changed"; fi
+}
+
 check_owner() { # check_owner container|volume <name> <state-id>
   local id other
   if [ "$1" = container ]; then
@@ -225,7 +324,7 @@ check_owner() { # check_owner container|volume <name> <state-id>
   if [ -z "$id" ] || [ "$id" = "<no value>" ]; then
     die "$1 $2 already exists and was not created by make up (no ws.state-id label, e.g. from an earlier make run-*). Nothing was changed. Use another NAME=, or remove it with: docker $1 rm $2"
   fi
-  other=$(grep -lx -- "$id" "$repo_root"/.state/*/*/ID 2> /dev/null | head -1 || true)
+  other=$(state_with_id "$id")
   if [ -n "$other" ]; then
     die "$1 $2 belongs to the workspace state in $(dirname "$other"), not to $sd. Nothing was changed. Use that state (same Docker endpoint and NAME=), pick another NAME=, or remove the other workspace with make down."
   fi
@@ -253,7 +352,7 @@ EOF
     )
     echo "Created $env_file (PASSWORD generated; see make password NAME=$name)."
   fi
-  chmod 700 "$HOME/.config/ws" "$env_dir"
+  chmod 700 "$host_home/.config/ws" "$env_dir"
   chmod 644 "$env_file"
   if [ "$kind" = ssh ]; then
     local rdir
@@ -279,10 +378,16 @@ cmd_up() {
 
   # IMAGE, BIND and WS_ENV default to what the workspace last ran with, so
   # `make up NAME=x` brings back the same workspace; a profile change resets IMAGE.
+  # A standalone assignment, so a failed read stops here instead of falling back to the
+  # profile image inside a test.
+  saved_image=
+  if [ -z "${WS_IMAGE:-}" ] && [ "$profile" = "$prev_profile" ]; then
+    saved_image=$(stored image_ref)
+  fi
   if [ -n "${WS_IMAGE:-}" ]; then
     image_ref=$WS_IMAGE
-  elif [ "$profile" = "$prev_profile" ] && [ -n "$(stored image_ref)" ]; then
-    image_ref=$(stored image_ref)
+  elif [ -n "$saved_image" ]; then
+    image_ref=$saved_image
   else
     image_ref=${prefix}ws-$profile:$tag
   fi
@@ -297,9 +402,12 @@ cmd_up() {
   bind=${bind:-127.0.0.1}
   [[ $bind =~ ^[0-9a-fA-F.:]+$ ]] || die "invalid BIND address '$bind'"
 
-  if [ -s "$sd/ID" ]; then state_id=$(cat "$sd/ID"); else state_id=$(new_uuid); fi
+  state_id=$(state_id_of "$host_id/$name")
+  [ -n "$state_id" ] || state_id=$(new_uuid)
   check_owner container "$container" "$state_id"
   check_owner volume "$volume" "$state_id"
+  # After the ownership checks, so a state the host has moved away is refused with its owner.
+  state_guard
   # Only now: a refused up leaves no state directory behind.
   mkdir -p "$sd"
   [ -f "$state_root/ENDPOINT" ] || printf '%s\n' "$endpoint" > "$state_root/ENDPOINT"
@@ -338,30 +446,52 @@ workdir() { docker exec -u user "$container" sh -c 'cat ~/.local/state/ws/workdi
 
 stop_clone() {
   # Without a terminal, Ctrl-C ends `docker exec` but not the clone inside the
-  # container; stop it so its lock is released and a retry starts over.
-  docker exec -u user "$container" pkill -TERM -f '^/bin/bash /usr/local/bin/ws-repo clone ' > /dev/null 2>&1 || true
-  docker exec -u user "$container" pkill -TERM -f '^git clone --quiet -- .* /home/user/workspace/[.].*[.]ws-clone$' > /dev/null 2>&1 || true
-  echo "make up: clone interrupted; run make up again to retry" >&2
+  # container. Cancel only this invocation (ws-repo's WS_CLONE_ID protocol): write
+  # the cancel request and wait for its exit record, which ws-repo publishes
+  # after git's whole process group is gone and the lock is released. Nothing is
+  # signalled from here.
+  # shellcheck disable=SC2016 # expanded inside the container
+  if docker exec -u user "$container" sh -c '
+    s=$HOME/.local/state/ws id=$1
+    mkdir -p "$s" && : > "$s/clone.$id.cancel" || exit 2
+    i=0
+    while [ ! -e "$s/clone.$id.exit" ]; do
+      i=$((i + 1))
+      [ "$i" -le 150 ] || exit 1
+      sleep 0.1
+    done
+    [ -f "$s/clone.$id.exit" ] && rc=$(cat "$s/clone.$id.exit") || exit 1
+    rm -f "$s/clone.$id.exit" "$s/clone.$id.cancel"
+    # ws-repo exit codes after which nothing of this clone runs; 75 = not confirmed.
+    case $rc in 0 | 2 | 3 | 4 | 5 | 130) exit 0 ;; *) exit 1 ;; esac' sh "$clone_id" > /dev/null 2>&1; then
+    echo "make up: clone interrupted; run make up again to retry" >&2
+  else
+    echo "make up: clone interrupted, but it could not be confirmed stopped within 15 s; check with make shell (or restart the workspace: make stop, then make up) before retrying" >&2
+  fi
   exit 130
 }
 
 clone_repo() {
   local log status before
-  docker exec "$container" sh -c 'command -v ws-repo' > /dev/null 2>&1 \
-    || die "the image has no ws-repo; rebuild it (make image) and run make up again"
+  # shellcheck disable=SC2016 # expanded inside the container
+  docker exec "$container" sh -c 'f=$(command -v ws-repo) && grep -q WS_CLONE_ID "$f"' > /dev/null 2>&1 \
+    || die "the image's ws-repo is missing or too old; rebuild it (make image) and run make up again"
+  clone_id=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
   before=$(workdir)
   log=$(mktemp)
   trap stop_clone INT TERM
   set +e
   if [ -t 0 ] && [ -t 1 ]; then
-    # A terminal: Ctrl-C reaches git through the pseudo-terminal.
-    docker exec -it -u user "$container" ws-repo clone "$WS_REPO" ${WS_DIR:+"$WS_DIR"} | tee "$log"
+    # A terminal: Ctrl-C reaches ws-repo through the pseudo-terminal, and ws-repo
+    # stops git's process group (git itself is in its own session).
+    docker exec -it -u user -e WS_CLONE_ID="$clone_id" "$container" ws-repo clone "$WS_REPO" ${WS_DIR:+"$WS_DIR"} | tee "$log"
   else
-    docker exec -i -u user "$container" ws-repo clone "$WS_REPO" ${WS_DIR:+"$WS_DIR"} < /dev/null | tee "$log"
+    docker exec -i -u user -e WS_CLONE_ID="$clone_id" "$container" ws-repo clone "$WS_REPO" ${WS_DIR:+"$WS_DIR"} < /dev/null | tee "$log"
   fi
   status=${PIPESTATUS[0]}
   set -e
   trap - INT TERM
+  docker exec -u user "$container" sh -c 'rm -f "$HOME/.local/state/ws/clone.$1.exit"' sh "$clone_id" > /dev/null 2>&1 || true
   checkout=$(tr -d '\r' < "$log" | sed -n 's/^ws-repo: status=[a-z]* dir=\([^[:space:]]*\).*/\1/p' | tail -1)
   rm -f "$log"
   if [ "$status" = 0 ] && [ "$(workdir)" != "$before" ]; then
@@ -391,6 +521,7 @@ summary() { # summary <image> <profile> <checkout>
 }
 
 cmd_stop() {
+  state_guard
   [ -f "$tfvars" ] || die "no workspace $name on $endpoint (make ls)"
   tofu_init
   tofu_apply apply "$tfvars" -var running=false
@@ -398,6 +529,7 @@ cmd_stop() {
 }
 
 cmd_down() {
+  state_guard
   [ -d "$sd" ] || die "no workspace $name on $endpoint (make ls)"
   if [ "${WS_CONFIRM:-}" != yes ]; then
     [ -t 0 ] || die "this deletes workspace $name and every file in its home volume; add CONFIRM=yes"
@@ -437,7 +569,12 @@ cmd_ls() {
   fi
   printf '%-24s %-10s %-10s %-8s %s\n' NAME PROFILE CONTAINER VOLUME STATE
   for n in $names; do
-    profile=$(sed -n 's/^  "profile": "\(.*\)",$/\1/p' "$state_root/$n/workspace.tfvars.json" 2> /dev/null)
+    # Another checkout's workspace has no tfvars here; a file that exists but can't be read stops.
+    profile=
+    if [ -e "$state_root/$n/workspace.tfvars.json" ]; then
+      profile=$(sed -n 's/^  "profile": "\(.*\)",$/\1/p' "$state_root/$n/workspace.tfvars.json") ||
+        die "cannot read $state_root/$n/workspace.tfvars.json"
+    fi
     cstate=$(docker container inspect -f '{{.State.Status}}' "ws-$n" 2> /dev/null || echo -)
     if docker volume inspect "ws-$n-home" > /dev/null 2>&1; then vstate=yes; else vstate=-; fi
     if [ -d "$state_root/$n" ]; then

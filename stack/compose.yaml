@@ -1,0 +1,133 @@
+# The OpenBake control-plane stack (docs/design/ui-roadmap.md 4). Start it with `make start`,
+# which writes .state/stack/compose.env and runs Compose on the local daemon; plain
+# `docker compose up` fails because OPENBAKE_INSTALLATION is unset.
+#
+# S0 services: keygen -> postgres -> migrate -> web (docs/design/implementation-plan.md S0).
+---
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  init: true
+
+x-server: &server
+  <<: *hardened
+  image: ${OPENBAKE_SERVER_IMAGE:?run make start}
+  pull_policy: never
+  environment: &server-env
+    OPENBAKE_ORIGIN: ${OPENBAKE_ORIGIN:?run make start}
+
+services:
+  keygen:
+    <<: *server
+    user: "0:0"
+    # CHOWN hands each directory to its reader; FOWNER sets the database volume's mode, which
+    # Docker may already have given to the postgres UID; DAC_READ_SEARCH lets later runs check
+    # the keys' metadata and verifiers.
+    cap_add: [CHOWN, FOWNER, DAC_READ_SEARCH]
+    network_mode: none
+    environment:
+      OPENBAKE_ORIGIN: ${OPENBAKE_ORIGIN:?run make start}
+      OPENBAKE_INSTALLATION: ${OPENBAKE_INSTALLATION:?run make start}
+    command: ["python", "-m", "openbake.setup.keygen"]
+    volumes:
+      - keys:/keys
+      # Written once: ownership of the volume and the init permit (setup/keygen.py).
+      - pgdata:/pgdata
+    mem_limit: 128m
+    restart: "no"
+
+  postgres:
+    <<: *hardened
+    image: postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+    user: "999:999"
+    entrypoint: ["/openbake/entrypoint.sh"]
+    environment:
+      PGDATA: /var/lib/postgresql/18/docker
+      OPENBAKE_INSTALLATION: ${OPENBAKE_INSTALLATION:?run make start}
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - keys:/keys:ro
+      - ./postgres/entrypoint.sh:/openbake/entrypoint.sh:ro
+    tmpfs: [/tmp, /var/run/postgresql]
+    networks: [db-web, db-migrate]
+    healthcheck:
+      # Healthy only after bootstrap: the init permit is gone (removed after the rename) and the
+      # final server answers a query as the local superuser over the socket (peer auth, so no
+      # rejected network logins in the log every interval).
+      test:
+        - CMD-SHELL
+        - >-
+          test ! -e /var/lib/postgresql/openbake-init-permit &&
+          psql -X -qAt -h /tmp -U postgres -d openbake -c 'SELECT 1' > /dev/null
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      keygen: { condition: service_completed_successfully }
+    mem_limit: 512m
+    restart: unless-stopped
+
+  migrate:
+    <<: *server
+    user: "10006:10006"
+    environment:
+      <<: *server-env
+      OPENBAKE_SERVICE: migrate
+      OPENBAKE_DB_USER: openbake_migrate
+      OPENBAKE_DB_ASSUME_ROLE: openbake_owner
+      OPENBAKE_DB_PASSWORD_FILE: /keys/migrate/db.pw
+      OPENBAKE_KEYS_DIR: /keys/migrate
+      OPENBAKE_INSTALLATION: ${OPENBAKE_INSTALLATION:?run make start}
+    command: ["python", "-m", "openbake.setup.migrate"]
+    volumes:
+      - keys:/keys:ro
+    tmpfs: [/tmp]
+    networks: [db-migrate]
+    depends_on:
+      postgres: { condition: service_healthy }
+    mem_limit: 256m
+    restart: "no"
+
+  web:
+    <<: *server
+    user: "10001:10001"
+    environment:
+      <<: *server-env
+      OPENBAKE_SERVICE: web
+      OPENBAKE_DB_USER: web_app
+      OPENBAKE_DB_PASSWORD_FILE: /keys/web/db.pw
+      OPENBAKE_SECRET_KEY_FILE: /keys/web/secret_key
+    command:
+      - uvicorn
+      - openbake.server.asgi:application
+      - --host=0.0.0.0
+      - --port=8000
+      - --no-server-header
+      - --no-proxy-headers
+      # Access logs would copy client-chosen paths and query strings into the log.
+      - --no-access-log
+    volumes:
+      - keys:/keys:ro
+    tmpfs: [/tmp]
+    ports: ["127.0.0.1:${OPENBAKE_PORT:?run make start}:8000"]
+    networks: [db-web, edge]
+    healthcheck:
+      test: ["CMD", "python", "-m", "openbake.server.healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    mem_limit: 512m
+    restart: unless-stopped
+
+networks:
+  db-web: { internal: true }
+  db-migrate: { internal: true }
+  edge: {}
+
+volumes:
+  keys: {}
+  pgdata: {}

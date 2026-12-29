@@ -1,0 +1,44 @@
+# `make app-test`: pytest against a throwaway Postgres on an internal network. The password in
+# tests/fixtures/db.pw is a test fixture for this cluster only, not a secret.
+---
+services:
+  postgres:
+    image: postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+    environment:
+      POSTGRES_PASSWORD_FILE: /fixtures/db.pw
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - ./tests/fixtures:/fixtures:ro
+    tmpfs: [/var/lib/postgresql]
+    networks: [test]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  test:
+    image: openbake-server-test:${WS_TAG:-local}
+    pull_policy: never
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      OPENBAKE_SERVICE: test
+      OPENBAKE_DB_HOST: postgres
+      OPENBAKE_DB_USER: postgres
+      OPENBAKE_DB_PASSWORD_FILE: /src/app/tests/fixtures/db.pw
+      OPENBAKE_PROTOTYPE_DIR: /src/prototype
+      OPENBAKE_STATIC_ROOT: /tmp/static
+      PYTHONPATH: /src/app/src
+    volumes:
+      - ..:/src:ro
+    tmpfs: [/tmp]
+    networks: [test]
+    command: ["sh", "-c", "mkdir -p /tmp/static && exec pytest -p no:cacheprovider \"$$@\"", "pytest"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+networks:
+  test: { internal: true }

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenBake</title>
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<aside class="rail" aria-label="OpenBake">
+  <a class="brand" href="#/workspaces"><span class="brand-mark" aria-hidden="true"></span>OpenBake</a>
+  <span class="brand-sub" id="rail-sub"></span>
+  <nav class="nav" id="nav"></nav>
+  <div class="rail-foot" id="rail-foot"></div>
+</aside>
+<main id="view" tabindex="-1"></main>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<script src="app.js"></script>
+<script src="ops.js"></script>
+</body>
+</html>

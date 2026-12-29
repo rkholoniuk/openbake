@@ -2,7 +2,7 @@
 #
 #   docker buildx bake -f images/docker-bake.hcl --load            devbox, data, agent
 #   docker buildx bake -f images/docker-bake.hcl --load agent      one image
-#   WS_PLATFORMS=linux/amd64,linux/arm64 WS_REGISTRY=ghcr.io/rkh0x7ea/openbake \
+#   WS_PLATFORMS=linux/amd64,linux/arm64 WS_REGISTRY=ghcr.io/rkholoniuk/openbake \
 #     docker buildx bake -f images/docker-bake.hcl --push
 #
 # Images are named ws-<profile>:<WS_TAG>, prefixed with WS_REGISTRY/ when it is set.
@@ -13,7 +13,7 @@
 variable "WS_REGISTRY" { default = "" }             # empty = local image names only
 variable "WS_TAG" { default = "local" }
 variable "WS_PLATFORMS" { default = "" }            # empty = this machine's platform
-variable "WS_BASE_IMAGE" { default = "ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5" }  # digest-pinned
+variable "WS_BASE_IMAGE" { default = "ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09" }  # digest-pinned
 
 # Per-version overrides (spike mechanism; replaced by versions.yml + WS_EXTRA_VARS in M3).
 # Empty means "use the role default". Lists are JSON.
@@ -122,4 +122,28 @@ target "tofu" {
   inherits = ["_common"]
   target   = "tofu"
   tags     = [image("tofu")]
+}
+
+# The phase 1 runner (design 6.8). Built locally as ws-runner:<tag> until T9/T10 publish it.
+target "runner" {
+  inherits = ["_common"]
+  target   = "runner"
+  tags     = [image("runner")]
+}
+
+# Control-plane server (docs/design/implementation-plan.md S0). Local name only until T9
+# publishes it.
+target "server" {
+  context    = "."
+  dockerfile = "app/Dockerfile"
+  target     = "server"
+  platforms  = WS_PLATFORMS == "" ? [] : split(",", WS_PLATFORMS)
+  args       = { BASE_IMAGE = WS_BASE_IMAGE }
+  tags       = ["openbake-server:${WS_TAG}"]
+}
+
+target "server-test" {
+  inherits = ["server"]
+  target   = "server-test"
+  tags     = ["openbake-server-test:${WS_TAG}"]
 }
