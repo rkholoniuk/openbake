@@ -3,6 +3,9 @@
 # `docker compose up` fails because OPENBAKE_INSTALLATION is unset.
 #
 # S0 services: keygen -> postgres -> migrate -> web (docs/design/implementation-plan.md S0).
+# D3 services: bao-keys -> openbao -> bao-setup, the bundled OpenBao for agent deployments
+# (docs/superpowers/specs/2026-12-29-personal-agent-deployment-design.md). It is reachable only
+# on the internal `bao` network; web is not on it and never reads secrets (security I5).
 ---
 
 x-hardened: &hardened
@@ -10,6 +13,9 @@ x-hardened: &hardened
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   init: true
+
+x-openbao-image: &openbao-image
+  image: openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
 
 x-server: &server
   <<: *hardened
@@ -120,14 +126,67 @@ services:
       retries: 12
     depends_on:
       migrate: { condition: service_completed_successfully }
+      # Not used by web (it never reads secrets); it makes `make start` fail when OpenBao cannot
+      # be unsealed, and lets `up --wait` accept the one-shot's exit.
+      bao-setup: { condition: service_completed_successfully }
     mem_limit: 512m
     restart: unless-stopped
 
+  bao-keys:
+    <<: [*hardened, *openbao-image]
+    user: "0:0"
+    # Hands the empty keys volume to bao-setup's UID; nothing else.
+    cap_add: [CHOWN, FOWNER]
+    network_mode: none
+    entrypoint: ["sh", "-c", "chown 10007:10007 /bao-keys && chmod 0700 /bao-keys"]
+    volumes:
+      - baokeys:/bao-keys
+    mem_limit: 64m
+    restart: "no"
+
+  openbao:
+    <<: [*hardened, *openbao-image]
+    user: "100:1000"
+    entrypoint: ["bao", "server", "-config=/openbao/config/bao.hcl"]
+    volumes:
+      - baodata:/openbao/file
+      - ./openbao/bao.hcl:/openbao/config/bao.hcl:ro
+    tmpfs: [/tmp]
+    networks: [bao]
+    healthcheck:
+      # Answers (sealed or not): bao status exits 0 unsealed, 2 sealed, 1 on an error.
+      test: ["CMD-SHELL", "BAO_ADDR=http://127.0.0.1:8200 bao status > /dev/null 2>&1; [ $$? -ne 1 ]"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    mem_limit: 256m
+    restart: unless-stopped
+
+  bao-setup:
+    <<: *server
+    user: "10007:10007"
+    environment:
+      OPENBAKE_BAO_ADDR: http://openbao:8200
+      OPENBAKE_BAO_KEYS_DIR: /bao-keys
+    command: ["python", "-m", "openbake.setup.bao"]
+    volumes:
+      - baokeys:/bao-keys
+    tmpfs: [/tmp]
+    networks: [bao]
+    depends_on:
+      bao-keys: { condition: service_completed_successfully }
+      openbao: { condition: service_healthy }
+    mem_limit: 128m
+    restart: "no"
+
 networks:
+  bao: { internal: true }
   db-web: { internal: true }
   db-migrate: { internal: true }
   edge: {}
 
 volumes:
+  baodata: {}
+  baokeys: {}
   keys: {}
   pgdata: {}

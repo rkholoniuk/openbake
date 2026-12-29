@@ -45,6 +45,8 @@ jobs:
           persist-credentials: false
       - name: make app-test
         run: make app-test
+      - name: make test-agent
+        run: make test-agent
       - name: make stack-test
         run: make stack-test
       - name: make runner-test

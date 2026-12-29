@@ -1,0 +1,42 @@
+{
+  "kind": "hermes",
+  "title": "Hermes Agent (Nous Research)",
+  "license": "MIT",
+  "source": "https://github.com/NousResearch/hermes-agent",
+  "image": "docker.io/nousresearch/hermes-agent:v1.1.2@sha256:9f8dd7b15c93167a77a9fc0b72eca822d1ff35c322f5cdd0381c3bb18ca3d312",
+  "uid": 10000,
+  "init": true,
+  "entrypoint": [
+    "/opt/hermes/.venv/bin/hermes"
+  ],
+  "command": [
+    "gateway",
+    "run",
+    "--no-supervise"
+  ],
+  "data_path": "/opt/data",
+  "env": {
+    "HOME": "/opt/data",
+    "HERMES_HOME": "/opt/data",
+    "XDG_RUNTIME_DIR": "/tmp/hermes-runtime"
+  },
+  "tmpfs": {
+    "/tmp": "rw,noexec,nosuid,nodev,size=256m"
+  },
+  "local_ports": {},
+  "secrets": {
+    "files": [
+      "hermes.env"
+    ],
+    "delivery": "config.yaml secrets.command runs `cat /run/secrets/hermes.env` (KEY=VALUE lines: TELEGRAM_BOT_TOKEN, OPENAI_API_KEY); the image has no *_FILE variables"
+  },
+  "telegram": {
+    "allowlist_env": "TELEGRAM_ALLOWED_USERS",
+    "transport": "long polling"
+  },
+  "llm": {
+    "base_url_env": "OPENAI_BASE_URL"
+  },
+  "audit": null,
+  "notes": "The image starts as root under s6; OpenBake bypasses s6 and runs `hermes gateway run --no-supervise` as UID 10000 with a read-only root. Checked in the image: /opt/hermes/.venv/bin/hermes exists, --no-supervise exists, /opt/data is owned by 10000 (a new volume copies that owner). `hermes security audit` scans dependencies only, so C15 is skipped. Probed 2026-12-29 under the module's hardening with no network: the gateway starts and idles (\"No messaging platforms enabled\") until config.yaml enables Telegram."
+}

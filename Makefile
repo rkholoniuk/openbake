@@ -7,7 +7,7 @@
 #   make lint                        yamllint, profiles consistency, ansible-lint, --syntax-check, actionlint, zizmor, shellcheck
 #   make check [PROFILE=devbox]      re-apply an image's roles with --check: must report changed=0
 #   make scan [PROFILE=devbox]       Trivy (CRITICAL with a fix, secrets) + OSV (malicious packages) gate
-#   make ci [PROFILE=devbox]         everything CI runs, in the same order (lint, app-test, stack-test, runner-test, image, smoke, check, scan)
+#   make ci [PROFILE=devbox]         everything CI runs, in the same order (lint, app-test, test-agent, stack-test, runner-test, image, smoke, check, scan)
 #   make refresh [PROFILE=devbox]    rebuild from scratch (pinned base + today's security updates),
 #                                    then smoke, check and scan. A plain `make image` reuses cached layers.
 #   make custom FROM=agent ROLES=hello_custom [VARS='{"hello_custom_packages":["htop"]}']
@@ -20,7 +20,8 @@
 #   make stop NAME=devbox            remove the container, keep the home volume
 #   make down NAME=devbox [CONFIRM=yes]  delete container, home volume and state
 #   make ls | make shell NAME= | make password NAME=
-#   make test-template               tofu fmt/validate/test for templates/docker (no daemon needed)
+#   make test-agent                  templates/agent and the checklist on the local daemon
+#   make test-template               tofu fmt/validate/test for templates/docker and templates/agent (no daemon needed)
 #   make test-workspace [PROFILE=devbox]  lifecycle test against the local daemon (WS_RUNNER=1: through ws-runner)
 #
 # Control plane (docs/design/implementation-plan.md; built locally, on the local daemon):
@@ -54,7 +55,7 @@ ref = $(if $(WS_REGISTRY),$(WS_REGISTRY)/)ws-$(1):$(WS_TAG)
 
 .DEFAULT_GOAL := help
 .PHONY: help image smoke lint check check-ci check-custom scan ci refresh custom prune-cache \
-	up stop down ls shell password test-template test-workspace tofu-lock \
+	up stop down ls shell password test-template test-workspace test-agent tofu-lock \
 	start stack-stop stack-status stack-logs app-test stack-test scan-stack app-lock runner-test
 
 LINT_IMAGE    = $(call ref,lint)
@@ -128,6 +129,7 @@ ci:
 	$(MAKE) lint
 	$(MAKE) test-template
 	$(MAKE) app-test
+	$(MAKE) test-agent
 	$(MAKE) stack-test
 	$(MAKE) runner-test
 	$(MAKE) scan-stack
@@ -209,26 +211,37 @@ $(WS_TARGETS):
 	@$(if $(filter 1,$(WS_RUNNER)),bash scripts/runner.sh bash,env -u OPENBAKE_IN_RUNNER bash) scripts/workspace.sh $@
 
 TOFU_IMAGE = $(call ref,tofu)
+TEMPLATES  = docker agent
 # fmt, validate and the plan-level tests (mocked Docker provider: no daemon access).
 test-template:
 	$(BAKE) tofu
-	docker run --rm -v "$(CURDIR):/src:ro" -v ws-tofu-plugins:/tmp/tofu-plugins -w /src/templates/docker \
-	  -e TF_DATA_DIR=/tmp/tofu-data -e TF_PLUGIN_CACHE_DIR=/tmp/tofu-plugins --entrypoint sh $(TOFU_IMAGE) -euc '\
-	    tofu init -backend=false -lockfile=readonly -input=false -no-color > /dev/null; \
-	    echo "== tofu fmt"; tofu fmt -check -recursive -diff -no-color; \
-	    echo "== tofu validate"; tofu validate -no-color; \
-	    echo "== tofu test"; tofu test -no-color'
+	docker run --rm -v "$(CURDIR):/src:ro" -v ws-tofu-plugins:/tmp/tofu-plugins \
+	  -e TF_PLUGIN_CACHE_DIR=/tmp/tofu-plugins --entrypoint sh $(TOFU_IMAGE) -euc '\
+	    for t in $(TEMPLATES); do \
+	      cd /src/templates/$$t; export TF_DATA_DIR=/tmp/tofu-data-$$t; echo "=== templates/$$t"; \
+	      tofu init -backend=false -lockfile=readonly -input=false -no-color > /dev/null; \
+	      echo "== tofu fmt"; tofu fmt -check -recursive -diff -no-color; \
+	      echo "== tofu validate"; tofu validate -no-color; \
+	      echo "== tofu test"; tofu test -no-color; \
+	    done'
+
+# templates/agent and the security checklist against the local daemon (stand-in agent image).
+test-agent:
+	$(BAKE) tofu server-test
+	bash tests/agent.sh
 
 # Lifecycle against the local daemon, including REPO= (needs ws-<profile>:local).
 test-workspace:
 	bash tests/workspace.sh $(or $(PROFILE),devbox)
 
-# Regenerate templates/docker/.terraform.lock.hcl after a provider version change.
+# Regenerate templates/*/.terraform.lock.hcl after a provider version change.
 tofu-lock:
 	$(BAKE) tofu
-	docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e TF_DATA_DIR=/tmp/tofu-data \
-	  -v "$(CURDIR)/templates/docker:/src" -w /src $(TOFU_IMAGE) \
-	  providers lock -platform=linux_amd64 -platform=linux_arm64
+	for t in $(TEMPLATES); do \
+	  docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e TF_DATA_DIR=/tmp/tofu-data \
+	    -v "$(CURDIR)/templates/$$t:/src" -w /src $(TOFU_IMAGE) \
+	    providers lock -platform=linux_amd64 -platform=linux_arm64 || exit 1; \
+	done
 
 # Control-plane stack (scripts/stack.sh). Always on the local daemon, whatever DOCKER_HOST says.
 start:
@@ -261,10 +274,13 @@ app-lock:
 
 # The stack's images through the same Trivy and OSV gates as the workspace images.
 POSTGRES_IMAGE = postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
-STACK_SCAN_IMAGES = openbake-server:$(WS_TAG) openbake-server-test:$(WS_TAG) $(call ref,runner) $(POSTGRES_IMAGE)
+# Pinned the same way in stack/compose.yaml (x-openbao-image) and tests/agent.sh.
+OPENBAO_IMAGE = openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+STACK_SCAN_IMAGES = openbake-server:$(WS_TAG) openbake-server-test:$(WS_TAG) $(call ref,runner) $(POSTGRES_IMAGE) $(OPENBAO_IMAGE)
 scan-stack:
 	$(BAKE) scan server server-test runner
 	docker pull -q $(POSTGRES_IMAGE) > /dev/null
+	docker pull -q $(OPENBAO_IMAGE) > /dev/null
 	@for img in $(STACK_SCAN_IMAGES); do \
 	  ignore=/security/trivyignore.yaml; \
 	  if [ "$$img" = "$(POSTGRES_IMAGE)" ]; then ignore=/security/trivyignore-postgres.yaml; fi; \

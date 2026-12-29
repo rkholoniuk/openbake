@@ -226,6 +226,96 @@ if compose_of "$state_a" exec -T postgres cat /keys/web/db.pw > /dev/null 2>&1; 
 fi
 ok "services cannot read each other's keys"
 
+echo "== OpenBao: each deployment reads only its own secrets"
+# Runs as bao-setup (its UID, the bao network and the keys volume), with this script on stdin.
+bao_py() { compose_of "$state_a" run --rm --no-deps -T --entrypoint python bao-setup -; }
+out=$(bao_py << 'PY'
+from pathlib import Path
+from openbake.secrets.openbao import BaoError, Client, Deployment, READER_POLICY
+
+addr = "http://openbao:8200"
+admin = Client(addr, Path("/bao-keys/admin-token").read_text().strip())
+alice = Deployment("alice", "hermes", "11111111-1111-4111-8111-111111111111")
+bob = Deployment("bob", "hermes", "22222222-2222-4222-8222-222222222222")
+for d, v in ((alice, "alice-value"), (bob, "bob-value")):
+    admin.ensure_deployment(d)
+    admin.write_secrets(d, {"telegram_bot_token": v})
+# A sibling whose path starts with alice's: the reader policy must not reach it.
+admin.call("POST", f"kv/data/{alice.path}-evil", {"data": {"x": "sibling-value"}})
+admin.call("POST", f"kv/data/{bob.path}/nested", {"data": {"x": "nested-value"}})
+
+def denied(fn, status=403):
+    try:
+        fn()
+    except BaoError as e:
+        return e.status == status
+    return False
+
+role_id, secret_id = admin.issue_login(alice)
+job = Client(addr).login(role_id, secret_id)
+assert job.read_secrets(alice) == {"telegram_bot_token": "alice-value"}, "alice reads her own"
+assert denied(lambda: job.read_secrets(bob)), "alice's job must not read bob's path"
+assert denied(lambda: job.call("GET", f"kv/data/{alice.path}-evil")), "nor a sibling with her prefix"
+assert denied(lambda: admin.read_secrets(alice)), "the admin token must not read values"
+assert denied(lambda: Client(addr).login(role_id, secret_id), 400), "a secret ID works once"
+assert denied(lambda: job.put_policy("agent-x", 'path "*" { capabilities = ["read"] }')), "jobs cannot write policies"
+# The admin token cannot escalate (checked live against OpenBao 2.7.4 when it was written).
+everything = 'path "*" { capabilities = ["create", "read", "update", "delete", "list", "sudo"] }'
+assert denied(lambda: admin.put_policy("agent-x", everything)), "admin cannot write policies"
+assert denied(lambda: admin.put_policy(READER_POLICY, everything)), "nor change agent-reader"
+role = f"auth/approle/role/{alice.role}"
+assert denied(lambda: admin.call("POST", "auth/approle/role/agent-y", {"token_policies": ["openbake-agents-admin"]})), "admin cannot attach its own policy"
+assert denied(lambda: admin.call("POST", role, {"token_policies": [READER_POLICY, "root"]})), "nor add root"
+assert denied(lambda: admin.call("POST", role, {"bind_secret_id": False})), "nor unbind the secret ID"
+assert denied(lambda: admin.call("POST", f"{role}/role-id", {"role_id": "known"})), "nor set a role ID"
+assert denied(lambda: admin.call("POST", f"{role}/custom-secret-id", {"secret_id": "known"})), "nor a secret ID"
+assert denied(lambda: admin.call("POST", "auth/token/create", {"policies": ["openbake-agents-admin"]})), "nor create tokens"
+lifetimes = {"token_policies": [READER_POLICY], "token_ttl": "10m", "token_max_ttl": "30m",
+             "secret_id_ttl": "10m", "secret_id_num_uses": 1, "token_num_uses": 0}
+assert denied(lambda: admin.call("POST", role, {**lifetimes, "secret_id_ttl": "0"})), "nor a secret ID that never expires"
+assert denied(lambda: admin.call("POST", role, {**lifetimes, "secret_id_num_uses": 0})), "nor one with unlimited uses"
+assert denied(lambda: admin.call("POST", "auth/approle/role/agent-y", {"token_policies": [READER_POLICY]})), "nor a role on default lifetimes"
+assert denied(lambda: admin.call("POST", f"{role}/policies", {"token_policies": ["root"]})), "nor reach role sub-endpoints"
+admin.delete_deployment(bob)
+try:
+    admin.issue_login(bob)
+    raise AssertionError("a deleted deployment has no login")
+except BaoError as e:
+    assert e.status in (400, 404), f"a deleted role answers 400 or 404, not {e.status}"
+assert admin.call("GET", f"kv/metadata/{bob.path}?list=true", ok404=True) is None, "bob's nested secrets are gone"
+print("bao-ok")
+PY
+) || fail "the OpenBao deployment checks failed: $out"
+[[ "$out" == *bao-ok* ]] || fail "the OpenBao checks did not finish: $out"
+if compose_of "$state_a" exec -T web ls /bao-keys > /dev/null 2>&1; then fail "web can see the OpenBao keys"; fi
+if compose_of "$state_a" exec -T web python -c 'import urllib.request; urllib.request.urlopen("http://openbao:8200/v1/sys/health", timeout=3)' > /dev/null 2>&1; then
+  fail "web can reach OpenBao"
+fi
+[[ "$(compose_of "$state_a" exec -T openbao sh -c 'BAO_ADDR=http://127.0.0.1:8200 bao status -format=json' | grep -o '"sealed": *[a-z]*')" == *false ]] ||
+  fail "OpenBao is sealed after start"
+bao_logs=$(compose_of "$state_a" logs --no-color 2>&1) || fail "cannot read the logs"
+for v in alice-value bob-value; do
+  [[ "$bao_logs" != *"$v"* ]] || fail "a secret value appears in the logs"
+done
+bao_sealed() { compose_of "$state_a" exec -T openbao sh -c 'BAO_ADDR=http://127.0.0.1:8200 bao status -format=json' | grep -o '"sealed": *[a-z]*'; }
+compose_of "$state_a" restart openbao > /dev/null 2>&1 || fail "cannot restart openbao"
+for _ in $(seq 30); do [[ "$(bao_sealed)" == *true ]] && break; sleep 1; done
+[[ "$(bao_sealed)" == *true ]] || fail "OpenBao should be sealed after a restart"
+stack "$state_a" "$port_a" start > /dev/null || fail "start after an OpenBao restart"
+[[ "$(bao_sealed)" == *false ]] || fail "start did not unseal OpenBao"
+out=$(bao_py << 'PY'
+from pathlib import Path
+from openbake.secrets.openbao import Client, Deployment
+admin = Client("http://openbao:8200", Path("/bao-keys/admin-token").read_text().strip())
+alice = Deployment("alice", "hermes", "11111111-1111-4111-8111-111111111111")
+job = Client("http://openbao:8200").login(*admin.issue_login(alice))
+assert job.read_secrets(alice) == {"telegram_bot_token": "alice-value"}
+print("bao-ok")
+PY
+) || fail "secrets after an unseal: $out"
+[[ "$out" == *bao-ok* ]] || fail "secrets after an unseal: $out"
+ok "a login reads only its own path; the admin token reads no values and cannot escalate; secret IDs are single-use; web cannot reach OpenBao; start unseals after a restart"
+
 echo "== database roles"
 [[ "$(psql_a "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'openbake_owner'")" == f ]] || fail "the owner role can log in"
 [[ "$(psql_a "SELECT rolsuper OR rolcreaterole OR rolcreatedb FROM pg_roles WHERE rolname = 'openbake_migrate'")" == f ]] ||

@@ -39,7 +39,7 @@ an image target even when invoked directly.
 | **Target** | Where Ansible applies a profile: `image` (inside `docker build`) or `host` (a real machine). Profiles list allowed targets; roles assert supported targets |
 | **Image** | A Docker image built from an `image`-target profile: `ws-<profile>` |
 | **Workspace** | One container plus its home volume, created by the Docker template |
-| **Template** | The OpenTofu configuration in `templates/docker/` |
+| **Template** | The OpenTofu configuration in `templates/docker/` (workspaces) or `templates/agent/` (personal agent deployments, see the agent deployment design in `docs/superpowers/specs/`) |
 | **Docker endpoint** | The daemon address of the active Docker context (`docker context inspect`), or `DOCKER_HOST` if set |
 | **Host ID** | First 12 hex characters of sha256 of the Docker endpoint. Separates state per daemon |
 | **Env file** | The workspace's secrets file, `~/.config/ws/<host-id>/<name>.env` (section 6.5) |
@@ -161,6 +161,7 @@ openbake/
 │   └── inventories/  local/  test/  example/   # real ones (production/…) are git-ignored
 ├── images/  Dockerfile  docker-bake.hcl  smoke.sh
 ├── templates/docker/  versions.tf  main.tf  variables.tf  outputs.tf  .terraform.lock.hcl
+├── templates/agent/   the same files plus kinds/<kind>.json (Hermes, OpenClaw)
 │                       README.md  tests/template.tftest.hcl  tests/profiles/
 ├── custom/roles/            # users' roles for `make custom`
 ├── runner/  Dockerfile  ws-runner-init
@@ -555,7 +556,7 @@ an issue titled `[rescan] ws-<p> <ID>` unless an open issue with that title alre
 | Role idempotence | `tests/idempotence.sh <role>` builds the Dockerfile `ansible` stage and mounts the repo. It applies the role's prerequisite chain (from `profiles-consistency.py`) and then the role twice with `ws_target=image`; the second run's recap must show `changed=0`. Image-capable roles only; changed roles come from `git diff --name-only origin/main` | `ci.yml` |
 | Target refusals | host-only roles fail with `ws_target=image`; `postgres`/`data_sample` fail with `host`; `make host PROFILE=data` fails; `make up PROFILE=workstation` fails the precondition; `firewall_allow: [{port: "x"}]` fails argument_specs | `ci.yml` |
 | Images | `make image` + `make smoke` per changed profile on amd64 and arm64; `make custom FROM=devbox ROLES=hello_custom` + smoke | `ci.yml` |
-| Template | `make test-template`: `tofu fmt -check`, `tofu validate` and `tofu test` with a mocked Docker provider (`templates/docker/tests/template.tftest.hcl`): names, image ID, loopback ports, env-file mount, labels, `running = false`, profile ports, refused secret-looking `env` keys, refused host-only profiles | `ci.yml` (lint job) |
+| Template | `make test-template`: `tofu fmt -check`, `tofu validate` and `tofu test` with a mocked Docker provider (`templates/docker/tests/template.tftest.hcl`): names, image ID, loopback ports, env-file mount, labels, `running = false`, profile ports, refused secret-looking `env` keys, refused host-only profiles; and `templates/agent/tests/agent.tftest.hcl`: the hardening per resource (UID, read-only root, capabilities, `no-new-privileges`, own network, read-only secrets mount, limits, labels), loopback-only local UI ports, refused unpinned images, root, secrets in `env` and unknown kinds | `ci.yml` (lint job) |
 | Workspace lifecycle | `make test-workspace` (`tests/workspace.sh`) drives the real `make` targets against the runner's daemon, because `tofu test` can't write into a container or rebuild an image:<br>1. `up REPO=`; the container runs; port 13337 answers on `127.0.0.1`, not `0.0.0.0`; shells open the checkout.<br>2. Edit the checkout (branch, untracked file, change); repeat `up REPO=`; `stop`; the volume still exists.<br>3. `up` again; the edits are still there.<br>4. Change `image_id` (a label change); `up`; the container is recreated and the edits are still there.<br>5. A sentinel in the env file reaches login shells, `ws-init` and the credential helper, but not `.state/`, the container config, git config or `make` output.<br>6. A conflicting `DIR=` and a URL with credentials are refused; a leftover interrupted clone is retried.<br>7. Conflict: a second state directory for the same name is refused, both with a container and with only a volume left.<br>8. `down` without `CONFIRM=yes` is refused in a non-interactive shell; `down CONFIRM=yes` removes volume and state | `ci.yml` (images job, devbox) |
 | Remote template | `up`/`down` with `DOCKER_HOST=ssh://runner@<runner VM address>` | `host.yml` |
 | Host profiles | one fresh job per profile; Docker steps first; `make host` twice (second `changed=0`); checks per the matrix below | `host.yml` |
@@ -607,7 +608,6 @@ bind-mounted read-only, so nothing writes `/etc` in the read-only root. Host fac
 only when `scripts/runner.sh` sets `OPENBAKE_IN_RUNNER=1`; exported `OPENBAKE_*` values on the
 host are ignored.
 
-**Mounts.**
 **State snapshot (S1).** On a VM file share the runner can still see a state file the host
 changed a moment ago (Colima: about 1 s with `virtiofs`, more than 3 s with `sshfs`; see the
 implementation plan's S1 findings). `scripts/runner.sh` therefore lists every
@@ -623,6 +623,7 @@ without a valid ID is refused with a pointer to the host path (`WS_RUNNER=0`). O
 files are still read through the share; S2a makes every ownership decision rest on Docker's
 `ws.state-id` labels and this snapshot.
 
+**Mounts.**
 - **Same paths as on the machine:** the repo, `.state/` and `~/.config/ws/` are mounted at their
   host absolute paths, so bind-mount paths handed to the Docker daemon (`env_file_path`) are valid
   on the host.
